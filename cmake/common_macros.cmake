@@ -88,8 +88,11 @@ endmacro()
 #
 # Call it after the install(TARGETS) that puts the binary in `destination`: install rules run in the
 # order they are declared. The build tree is left alone, so a local build still debugs.
+#
+# Only the full build does this - it packs the installer and archives the symbols. The open-source
+# build installs the binaries as linked.
 function(install_split_debug_info target destination)
-	if (WIN32)
+	if (WIN32 OR NOT FULL_BUILD)
 		return()
 	endif()
 
