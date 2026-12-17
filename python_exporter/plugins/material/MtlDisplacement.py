@@ -3,8 +3,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 from vray_blender.lib import plugin_utils, export_utils
-from vray_blender.lib.defs import PluginDesc
-from vray_blender.engine.renderer_ipr_base import ExporterContext
+from vray_blender.lib.defs import PluginDesc, ExporterContext
 from vray_blender.exporting.plugin_tracker import getObjTrackId
 
 import bpy

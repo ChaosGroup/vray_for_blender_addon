@@ -5,7 +5,7 @@
 import bpy
 from vray_blender.utils.upgrade_scene import scopedForUpgrade
 from vray_blender.plugins.settings.SettingsImageSampler import _maxSubdivsGPUToSamplesLimit, _maxSubdivsCPUToSamplesLimit
-from vray_blender.lib.sys_utils import isGPUEngine
+from vray_blender.lib.engine_utils import isGPUEngine
 
 def run():
     for scene in scopedForUpgrade(bpy.data.scenes):

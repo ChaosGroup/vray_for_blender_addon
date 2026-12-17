@@ -15,8 +15,6 @@
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/string.h>
 
-#include <tsl/robin_map.h>
-
 #include <stop_token>
 #include <string>
 #include <thread>
@@ -151,7 +149,7 @@ private:
 	mutable std::mutex m_lock;				  /// Synchronize internal state
 	mutable std::recursive_mutex m_lockConn;  /// Synchronize access to the zmq agent
 
-	tsl::robin_map<std::string, nb::callable> m_pyCallbacks; /// Stores python callbacks
+	StringHashMap<nb::callable> m_pyCallbacks; /// Stores python callbacks
 
 	std::atomic_bool m_mainRendererCreated = false; /// Flag for indication that the main renderer in the ZMQ server is created
 	std::atomic_bool m_licenseAcquired = false; /// Flag for indication of license acquisition

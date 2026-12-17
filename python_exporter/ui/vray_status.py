@@ -72,10 +72,14 @@ def onVRayStatusChanged(ready: bool, force=False):
 
         if ready:
             from vray_blender.engine.renderer_ipr_viewport import VRayRendererIprViewport
+            from vray_blender.engine.renderer_ipr_vfb import VRayRendererIprVfb
             from vray_blender.engine.renderer_preview import scheduleStuckPreviewCheck
 
             VRayRendererIprViewport.onViewportRendererAvailable()
             scheduleStuckPreviewCheck()
+
+            # A restarted server has lost the VFB camera dropdown list.
+            VRayRendererIprVfb.pushCameraSelectionItems(force=True)
 
         return None  # one-shot timer
 

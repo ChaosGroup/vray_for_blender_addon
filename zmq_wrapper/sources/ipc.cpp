@@ -17,7 +17,9 @@ namespace ipc = boost::interprocess;
 
 namespace VrayZmqWrapper {
 
+// Kept short on purpose, macOS limits shared memory names to 31 chars.
 const std::string MAPPING_BASE_NAME = "db";
+const std::string LOCK_BASE_NAME = "l";
 
 #ifndef _WIN32
 namespace {
@@ -41,7 +43,7 @@ namespace {
 SharedMemoryBase::SharedMemoryBase(const std::string& id, const std::string& name) :
 	m_id (id),
 	m_name(name),
-	m_lock(std::make_unique<NamedLock>(ipc::open_or_create, createUniqueName("l").c_str()))
+	m_lock(std::make_unique<NamedLock>(ipc::open_or_create, createUniqueName(LOCK_BASE_NAME).c_str()))
 {
 	// A new named_mutex starts unlocked, so there is nothing to unlock here. An existing one may
 	// be held by a peer, and on POSIX an extra unlock() raises the semaphore count above 1.
@@ -100,9 +102,11 @@ SharedMemoryWriter::~SharedMemoryWriter() {
 		ipc::scoped_lock lock(*m_lock);
 		SharedMem::remove(createUniqueName(MAPPING_BASE_NAME).c_str());
 	}
-	// Clean up m_lock as well.
-	NamedLock::remove(createUniqueName("l").c_str());
+#endif
+	// Clean up m_lock as well. On Windows it is a file in %PROGRAMDATA%\boost_interprocess.
+	NamedLock::remove(createUniqueName(LOCK_BASE_NAME).c_str());
 
+#ifndef _WIN32
 	{
 		std::lock_guard<std::mutex> lock(activeWritersMutex());
 		activeWriters().erase({m_id, m_name});
@@ -127,7 +131,7 @@ void SharedMemoryWriter::removeAllWriters() {
 
 	for (const auto& entry : snapshot) {
 		SharedMem::remove(makeUniqueName(entry.first, entry.second, MAPPING_BASE_NAME).c_str());
-		NamedLock::remove(makeUniqueName(entry.first, entry.second, "l").c_str());
+		NamedLock::remove(makeUniqueName(entry.first, entry.second, LOCK_BASE_NAME).c_str());
 	}
 #endif
 }

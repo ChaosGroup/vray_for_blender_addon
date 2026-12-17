@@ -218,7 +218,7 @@ void ZmqRouter::processHandshake(zmq::socket_ref sock, const zmq::multipart_t& m
 	trace(Msg("Client", shorten(routingId), ", renderer type", handshakeMsg.workerType, "CONNECT"));
 
 	if (handshakeMsg.protoVersion != ZMQ_PROTOCOL_VERSION) {
-		const auto errMsg = Msg("Wrong protocol version, expected", ZMQ_PROTOCOL_VERSION);
+		const auto errMsg = Msg("Wrong protocol version", handshakeMsg.protoVersion, ", expected", ZMQ_PROTOCOL_VERSION);
 
 		trace(errMsg);
 		replyWithError(sock, routingId, errMsg);

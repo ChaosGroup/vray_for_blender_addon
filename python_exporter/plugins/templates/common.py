@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 import bpy
+from enum import StrEnum
 
 from vray_blender import debug
 from vray_blender.nodes.utils import tagRedrawNodeEditor, tagRedrawPropertyEditor
@@ -11,7 +12,6 @@ from vray_blender.lib.blender_utils import isCollection, resolveNodeFromPath
 from vray_blender.plugins import getPluginAttr, getPluginModule
 from vray_blender.lib.mixin import VRayOperatorBase
 from vray_blender.lib.plugin_utils import TEMPLATE_ATTRIBUTES
-from enum import StrEnum
 
 class ObjectType(StrEnum):
     COLLECTION = "COLLECTION"
@@ -53,29 +53,34 @@ class TemplateListItem(bpy.types.PropertyGroup):
     enabled: bpy.props.BoolProperty(default=True)
 
 
+def drawSimpleListItem(layout: bpy.types.UILayout, item: TemplateListItem):
+    """ Draw a TemplateListItem row: the object's name with an icon for its type. """
+    row = layout.row()
+    row.enabled = item.enabled
+
+    iconID = 'X'
+
+    # Set the icon of the list item corresponding to the object's type.
+    # If the item is not valid (the object/collection it refers to has been deleted from the scene)
+    # set the icon to 'X'. Strictly speaking, the user should never see an item with an 'X' icon
+    # if the scene is updated and the UI  is redrawn correctly. However ATM we are not sure that all use
+    # cases have been covered so the X icon will make it easier to identify the items
+    # whose objects have been deleted in case removal of list items does not work as expected.
+    if item.objectPtr is not None:
+        match item.objectType:
+            case ObjectType.COLLECTION:
+                iconID = 'COLLECTION_NEW'
+            case ObjectType.OBJECT:
+                iconID = f'{item.objectPtr.type}_DATA'
+            case ObjectType.MATERIAL:
+                iconID = f'{item.objectPtr.id_type.upper()}_DATA'
+
+    row.label(text=item.name, icon=iconID)
+
+
 class VRAY_UL_SimpleList(bpy.types.UIList):
     def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index):
-        row = layout.row()
-        row.enabled = item.enabled
-
-        iconID = 'X'
-
-        # Set the icon of the list item corresponding to the object's type.
-        # If the item is not valid (the object/collection it refers to has been deleted from the scene)
-        # set the icon to 'X'. Strictly speaking, the user should never see an item with an 'X' icon
-        # if the scene is updated and the UI  is redrawn correctly. However ATM we are not sure that all use
-        # cases have been covered so the X icon will make it easier to identify the items
-        # whose objects have been deleted in case removal of list items does not work as expected.
-        if item.objectPtr is not None:
-            match item.objectType:
-                case ObjectType.COLLECTION:
-                    iconID = 'COLLECTION_NEW'
-                case ObjectType.OBJECT:
-                    iconID = f'{item.objectPtr.type}_DATA'
-                case ObjectType.MATERIAL:
-                    iconID = f'{item.objectPtr.id_type.upper()}_DATA'
-
-        row.label(text=item.name, icon=iconID)
+        drawSimpleListItem(layout, item)
 
 
 class VRAY_OT_simple_button(VRayOperatorBase):
@@ -102,17 +107,17 @@ class VRAY_OT_simple_button(VRayOperatorBase):
 
 
     @staticmethod
-    def create(layout: bpy.types.UILayout, label: str, description: str, host: bpy.types.AnyType, callbackName: str, selectorID=''):
+    def create(layout: bpy.types.UILayout, label: str, description: str, host: bpy.types.AnyType, callbackName: str, selectorID='', icon='NONE'):
         # Context data must be set before the operator is created
         layout.context_pointer_set(name='buttonHost', data=host)
-        opButton = layout.operator('vray.simple_button', text=label)
+        opButton = layout.operator('vray.simple_button', text=label, icon=icon)
 
         opButton.callbackName = callbackName
         opButton.description = description
         opButton.selectorID = selectorID
 
 
-    @classmethod
+    @classmethod  # type: ignore[no-redef]
     def description(cls, context, properties):
         return properties.description
 
@@ -221,7 +226,8 @@ class VRayObjectSelector(VRayUITemplate):
                                                 poll = VRayObjectSelector._filterObject)
 
     def drawSelectorUI(self, context: bpy.types.Context, layout: bpy.types.UILayout, 
-                       dataProvider: bpy.types.Collection, dataProperty: str, listLabel='Object List'):
+                       dataProvider: bpy.types.Collection, dataProperty: str, listLabel='Object List',
+                       listType='VRAY_UL_SimpleList'):
         """ Draw the UI for the object selector.
 
         Args:
@@ -230,6 +236,7 @@ class VRayObjectSelector(VRayUITemplate):
             dataProvier (bpy.types.ID): the data block that hosts the collection to search.
             dataProperty (str): the name of the collection property in the data block.
             listLabel (str, optional): the label to use for the object list. Defaults to 'Object List'.
+            listType (str, optional): the UIList class drawing the list items.
         """
         layout.prop_search( self, 'objectSelector', dataProvider, dataProperty, text='')
 
@@ -237,7 +244,7 @@ class VRayObjectSelector(VRayUITemplate):
             layout.prop_search(self, 'collectionSelector', bpy.data, 'collections', text='')
 
         layout.label(text=listLabel)
-        layout.template_list('VRAY_UL_SimpleList', self.name, self, 'selectedItems', self, 'activeItem')
+        layout.template_list(listType, self.name, self, 'selectedItems', self, 'activeItem')
 
         buttonBox = layout.column()
         buttonBox.enabled = (self.activeItem >= 0)
@@ -263,9 +270,10 @@ class VRayObjectSelector(VRayUITemplate):
         return VRayObjectSelector.getSelectedItems(self, context, '')
 
 
-    def getSelectedItems(self, context: bpy.types.Context, searchCollection: str):
-        """ Return a list of all selected objects (flattening the collections and recursing any child collections) 
-            filtered by the supplied object filter function. 
+    def getSelectedItems(self, context: bpy.types.Context, searchCollection: str, itemFlag=''):
+        """ Return a list of all selected objects (flattening the collections and recursing any child collections)
+            filtered by the supplied object filter function.
+            itemFlag: the name of a bool on the list items, e.g. 'shadows', to return only the items that have it on.
         """
         dataProvider = context.scene.objects if searchCollection in( '', 'objects') else getattr(bpy.data, searchCollection)
 
@@ -278,7 +286,8 @@ class VRayObjectSelector(VRayUITemplate):
         if (idData := self.id_data).original != idData:
             original = idData.original.path_resolve(_getSelectorPathFromID(self))
 
-        for i in [i for i in original.selectedItems if i.enabled and (i.objectPtr is not None)]:
+        for i in [i for i in original.selectedItems
+                  if i.enabled and (i.objectPtr is not None) and (not itemFlag or getattr(i, itemFlag))]:
             obj = i.objectPtr.original
             if isCollection(obj):
                 selected.update([o for o in obj.all_objects if o in dataProvider.values() and self._filterObject(o)])
@@ -427,6 +436,9 @@ def cleanupObjectSelectorLists():
     for object in bpy.data.objects:
         if object.vray.isVRayFur and not object.vray.ntree:
             cleanSelectorsOfPropGroup('GeomHair', object.data.vray)
+        if object.vray.isVRayEnmesh:
+            # An enmesh has no node tree - its source / reference selectors always live on the data.
+            cleanSelectorsOfPropGroup('GeomEnmesh', object.data.vray)
         cleanSelectorsOfNodeTree(object.vray.ntree)
 
     for light in bpy.data.lights:

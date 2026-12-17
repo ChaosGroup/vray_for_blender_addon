@@ -1,6 +1,6 @@
 
 {
-    "Desciption" : "TexColorToFloat",
+    "Description" : "TexColorToFloat",
     "ID" : "TexColorToFloat",
     "Name" : "Color To Float",
     "Parameters" : 

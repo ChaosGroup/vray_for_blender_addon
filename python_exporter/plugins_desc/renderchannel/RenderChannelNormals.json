@@ -1,6 +1,6 @@
 
 {
-    "Desciption" : "RenderChannelNormals",
+    "Description" : "RenderChannelNormals",
     "ID" : "RenderChannelNormals",
     "Name" : "Render Channel Normals",
     "Parameters" : 

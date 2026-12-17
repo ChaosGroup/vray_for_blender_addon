@@ -15,8 +15,9 @@ from vray_blender import debug
 from vray_blender.lib import gl_draw
 from vray_blender.lib.camera_utils import Size, getRegionWidth, getRegionHeight
 from vray_blender.lib.defs import RendererMode, ExporterType, UIRegionContext
+from vray_blender.exporting import world_export
 from vray_blender.exporting.update_tracker import UpdateTracker
-from vray_blender.engine.draw_scheduler import switchViewTransformToStandard
+from vray_blender.engine.draw_scheduler import startDrawPoller, switchViewTransformToStandard
 from vray_blender.engine.vfb_event_handler import VfbEventHandler
 
 from vray_blender.bin import VRayBlenderLib as vray
@@ -40,6 +41,9 @@ class VRayRendererIprViewport(VRayRendererIprBase):
     # callback can tag it for update. Weak ref: Blender owns the engine's lifetime and discards
     # instances freely.
     viewportRenderEngineRef: 'weakref.ref | None' = None
+
+    # Set by requestRestart(), consumed by the next view_update.
+    _restartRequested = False
 
     def __init__(self, context: bpy.types.Context):
         uiRegionContext = UIRegionContext(context.space_data, context.window)
@@ -71,6 +75,8 @@ class VRayRendererIprViewport(VRayRendererIprBase):
         # Set by stop() so that the render-stopped callback can tell our own stop apart from
         # one requested elsewhere, e.g. from the VFB's 'Stop render' button.
         self._stopRequested = False
+
+        self._shownRenderPass = 'COMBINED'
 
     @staticmethod
     def isActive():
@@ -114,8 +120,16 @@ class VRayRendererIprViewport(VRayRendererIprBase):
         if VRayRendererIprViewport.isActive():
             VRayRendererIprBase._resetRenderer = True
 
+    @staticmethod
+    def requestRestart():
+        """ Flags the renderer to re-export the viewport denoiser and restart rendering, keeping the scene. """
+        if VRayRendererIprViewport.isActive():
+            VRayRendererIprViewport._restartRequested = True
+
     def stop(self, block=True):
         if self.renderer:
+            # First of all, because Blender may free the engine as soon as this returns
+            vray.setRedrawEngine(self.renderer, 0)
             # Blender is already leaving RENDERED shading, don't let the callback change it.
             self._stopRequested = True
             
@@ -136,7 +150,7 @@ class VRayRendererIprViewport(VRayRendererIprBase):
 
     def _startDrawPoller(self):
         # Start a poller to trigger redraw operation when a new rendered image is received.
-        bpy.ops.vray.draw_viewport_timer()
+        startDrawPoller()
 
 
     def tagRedraw(self):
@@ -165,6 +179,8 @@ class VRayRendererIprViewport(VRayRendererIprBase):
             self._initRenderer(engine)
             if not self.renderer:
                 raise Exception("Failed to create VRay renderer object.")
+            # Lets the renderer tag this engine for redraw as soon as a new image arrives
+            vray.setRedrawEngine(self.renderer, engine.as_pointer())
             vray.clearScene(self.renderer)
             isFullExport = True
 
@@ -185,8 +201,24 @@ class VRayRendererIprViewport(VRayRendererIprBase):
             # Updates may have accumulated from a previous renderer session.
             UpdateTracker.clear()
 
+        restart = VRayRendererIprViewport._restartRequested and not isFullExport
+        VRayRendererIprViewport._restartRequested = False
+        if restart:
+            vray.restartBegin(self.renderer)
+
         if self._export(exporterCtx, engine):
             engine.update_stats("", "View update complete")
+
+        if isFullExport:
+            renderPass = world_export.getViewportRenderPass(exporterCtx)
+            vray.setViewportRenderElement(self.renderer, *world_export.getViewportRenderElement(renderPass))
+            self._shownRenderPass = renderPass
+
+        if restart:
+            vray.startExport(self.renderer, context.scene.vray.Exporter.debug_threads)
+            world_export.WorldExporter(exporterCtx).exportViewportDenoiser()
+            vray.finishExport(self.renderer, interactive=True)
+            vray.restartEnd(self.renderer)
 
         # Total scene export time
         endTime = time.perf_counter()
@@ -221,6 +253,12 @@ class VRayRendererIprViewport(VRayRendererIprBase):
                 renderSizesOnly = region3d.view_matrix == self.persistedState.prevRegion3dViewMatrix
                 self.viewParams = exportViewportView(ctx, self.viewParams, renderSizesOnly)
 
+                # Send the view change before drawing, so that V-Ray does not wait for the image upload below
+                vray.finishExport(self.renderer, interactive=True)
+
+                if (renderPass := world_export.getViewportRenderPass(ctx)) != self._shownRenderPass:
+                    self._showRenderPass(ctx, renderPass)
+
                 self._updateStats(engine)
 
                 self._drawViewport(context)
@@ -230,7 +268,17 @@ class VRayRendererIprViewport(VRayRendererIprBase):
                 engine.error_set(f"Add-on error: {str(ex)}")
                 debug.printExceptionInfo(ex, "VRayRendererIprViewport::view_draw()")
 
-            vray.finishExport(self.renderer, interactive=True)
+    def _showRenderPass(self, exporterCtx, renderPass: str):
+        """ Show renderPass in the viewport, replacing the channel of the previous pass with a restart. """
+        vray.restartBegin(self.renderer)
+        vray.startExport(self.renderer, exporterCtx.ctx.scene.vray.Exporter.debug_threads)
+        world_export.removeViewportRenderPass(exporterCtx, self._shownRenderPass)
+        if renderPass != 'COMBINED':
+            world_export.WorldExporter(exporterCtx).exportViewportRenderPass(renderPass)
+        vray.finishExport(self.renderer, interactive=True)
+        vray.setViewportRenderElement(self.renderer, *world_export.getViewportRenderElement(renderPass))
+        vray.restartEnd(self.renderer)
+        self._shownRenderPass = renderPass
 
     def _initRenderer(self, engine: bpy.types.RenderEngine):
         self._createRenderer(ExporterType.IPR_VIEWPORT)
@@ -272,11 +320,11 @@ class VRayRendererIprViewport(VRayRendererIprBase):
     def _drawViewport(self, context: bpy.types.Context):
         region: bpy.types.Region = context.region
 
-        # Only fetch a new image and recreate the GPU texture when the draw scheduler
-        # has signaled that a new rendered image is available. This avoids redundant
-        # getImage() calls and expensive GPUTexture re-creation on every view_draw
-        # (e.g. during camera orbit where no new render result exists).
-        if self._imageUpdatePending:
+        # Only fetch a new image and recreate the GPU texture when a new rendered image is available. This avoids redundant
+        # getImage() calls and expensive GPUTexture re-creation on every view_draw (e.g. during camera orbit where no new
+        # render result exists). The renderer tags the engine for redraw when an image arrives, so this is normally where
+        # the image is first seen; the draw scheduler only steps in if that redraw got lost.
+        if self._imageUpdatePending or vray.imageWasUpdated(self.renderer):
             self._imageUpdatePending = False
             image: ndarray = vray.getImage(self.renderer)
             if image is not None:

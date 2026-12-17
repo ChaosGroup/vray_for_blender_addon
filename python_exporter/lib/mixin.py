@@ -101,13 +101,19 @@ class VRayNodeBase(VRayEntity, bpy.types.Node):
     def update(self):
         """Update on node graph topology changes (adding or removing nodes and links)"""
         from vray_blender.nodes.links import isLinkValid, checkAndRemoveNewlyCreatedLink, scheduleRolloutLinkRedirect
+        from vray_blender.nodes.utils import isLinkHandlingSkipped
         from vray_blender.plugins import findPluginModule
+        if isLinkHandlingSkipped():
+            return
         ntree = self.id_data
         # NodeSocket.links is implemented in Python and rescans the whole tree's link list on
         # every access, so asking each input socket for its links costs inputs x links. One
         # filtered pass over the tree's links visits exactly the same incoming links - V-Ray
         # nodes have dozens of inputs, and this callback runs for every node on every topology
         # change, so the difference dominates the build of a large imported tree.
+        # Every incoming link ends on one of the inputs, so a node with none linked has nothing to check.
+        if not any(s.is_linked for s in self.inputs):
+            return
         for link in [l for l in ntree.links if l.to_node == self]:
             if not isLinkValid(self, link):
                 # A link dropped on a rollout header socket that declares a redirect target
@@ -138,5 +144,5 @@ class VRayOperatorBase(bpy.types.Operator):
     """
     @classmethod
     def poll(cls, context):
-        from vray_blender.ui.classes import pollEngine
+        from vray_blender.lib.engine_utils import pollEngine
         return pollEngine(context)

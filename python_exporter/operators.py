@@ -23,7 +23,7 @@ from vray_blender.ui.community_edition import drawCELimitedFeatureWarning
 from vray_blender.engine.render_engine import VRayRenderEngine
 from vray_blender.engine.renderer_ipr_viewport import VRayRendererIprViewport
 from vray_blender.engine.renderer_ipr_vfb import VRayRendererIprVfb
-from vray_blender.version import getSceneVersionString, getSceneUpgradeNumber, getAddonUpgradeNumber, checkIfSceneNeedsUpgrade, setSceneUpgradeNumber
+from vray_blender.version import getSceneUpgradeNumber, getAddonUpgradeNumber, checkIfSceneNeedsUpgrade, setSceneUpgradeNumber
 from vray_blender.ui.community_edition import getLimitedFeatureDescription, getCELimitedFeatureMsg
 from vray_blender.ui.vray_status import isVRayRunning, isServiceRunning
 
@@ -168,8 +168,6 @@ class VRAY_OT_flip_resolution(VRayOperatorBase):
         scene = context.scene
         rd    = scene.render
 
-        VRayScene = scene.vray
-
         rd.resolution_x, rd.resolution_y = rd.resolution_y, rd.resolution_x
         rd.pixel_aspect_x, rd.pixel_aspect_y = rd.pixel_aspect_y, rd.pixel_aspect_x
 
@@ -224,17 +222,18 @@ class VRAY_OT_set_kelvin_color(VRayOperatorBase):
         default= 5000
     )
 
-    dialog_width = 150
+    dialog_width = 300
 
     def draw(self, context):
         layout = self.layout
+        layout.use_property_split = True
+        layout.use_property_decorate = False
 
-        split = layout.split()
-        col = split.column()
+        col = layout.column()
         col.prop(self, 'd_color', text="Type")
-        sub = col.row(align=True)
-        sub.prop(self, 'use_temperature', text="")
-        sub.prop(self, 'temperature', text="K")
+        row = col.row(heading="Temperature (K)", align=True)
+        row.prop(self, 'use_temperature', text="")
+        row.prop(self, 'temperature', text="")
 
     def invoke(self, context, event):
         wm = context.window_manager
@@ -547,7 +546,7 @@ class VRAY_OT_select_proxy_export_file(VRAY_OT_select_exporter_output_file_base)
     PATH_ATTR = "export_proxy_file_path"
     SUFFIX = ".vrmesh"
 
-class VRAY_OT_render(VRAY_OT_message_box_base):
+class VRAY_OT_render(VRayOperatorBase):
     bl_idname       = "vray.render"
     bl_label        = "Start Production Render"
     bl_description  = "Render scene using the V-Ray renderer"
@@ -575,6 +574,9 @@ class VRAY_OT_render(VRAY_OT_message_box_base):
         options={'HIDDEN'},
     )
 
+    # Render the 3D view the VFB IPR is bound to instead of the scene camera
+    useViewportView: bpy.props.BoolProperty(default=False, options={'HIDDEN', 'SKIP_SAVE'})
+
     @classmethod
     def description(cls, context, properties):
         if vray.isInitialized():
@@ -591,16 +593,21 @@ class VRAY_OT_render(VRAY_OT_message_box_base):
         if not isVRayRunning():
             return {'CANCELLED'}
 
-        # This status message should ideally be printed right before the rendering starts but here is the last
-        # chance for it to be shown BEFORE the render job is complete. Once the operator starts executing, no
-        # updates to the UI will be made until it's finished.
-        debug.report('INFO', 'Started render job. Blender UI will be unresponsive until the rendering is complete')
-
-        from vray_blender.engine.renderer_prod_base import VRayRendererProdBase
-
-        uiRegionContext = VRayRendererProdBase.getActiveUIRegionContext()
-        vfb_event_handler.VfbEventHandler.startProdRender(self.forceMode, uiRegionContext)
+        vfb_event_handler.VfbEventHandler.startProdRender(self.forceMode, self._getUIRegionContext())
         return {'FINISHED'}
+
+    def _getUIRegionContext(self):
+        from vray_blender.engine.renderer_prod_base import VRayRendererProdBase
+        from vray_blender.engine.renderer_ipr_base import VRayRendererIprBase
+        from vray_blender.lib.defs import ViewSnapshot
+
+        if not self.useViewportView:
+            return VRayRendererProdBase.getActiveUIRegionContext()
+
+        # A copy of the view the VFB IPR renders for "Viewport". Without one, the scene camera is used.
+        if uiRegionContext := VRayRendererIprBase.getActiveUIRegionContext():
+            uiRegionContext.viewSnapshot = ViewSnapshot.fromView(uiRegionContext.view3d)
+        return uiRegionContext
 
     def _checkOutputInfo(self, context):
         """ Checks if there is rendered result with the same name """
@@ -617,6 +624,10 @@ class VRAY_OT_render(VRAY_OT_message_box_base):
 
         if not context.scene.vray.Exporter.auto_save_render:
             # The Output rollout is disabled, no images will be written to disk
+            return True
+
+        if context.scene.vray.Exporter.useBlenderOutput():
+            # Blender validates its own output path and honors its Overwrite option
             return True
 
         settingsOutput = context.scene.vray.SettingsOutput
@@ -643,7 +654,7 @@ class VRAY_OT_render(VRAY_OT_message_box_base):
             self.errorMsg = str(exc)
             return False
         
-        if not settingsOutput.output_overwrite_warn:
+        if not blender_utils.getVRayPreferences(context).output_overwrite_warn:
             return True
 
         imgFmt = int(settingsOutput.img_format)
@@ -709,45 +720,58 @@ class VRAY_OT_render(VRAY_OT_message_box_base):
 
 
     def invoke(self, context, event):
-        # Check the frames this job renders, not the .vrscene export list.
-        if self._getAnimationMode(context.scene) == 'ANIMATION':
+        # Check the frames this job renders, not the .vrscene export list. When Blender
+        # saves the output, it renders its own frame range.
+        if (self._getAnimationMode(context.scene) == 'ANIMATION') and not context.scene.vray.Exporter.useBlenderOutput():
             frames, err = common_settings.getAnimationFrames(context.scene)
             if frames is None:
                 self.report({'WARNING'}, f"Invalid frames list, render aborted: {err}")
                 return {'CANCELLED'}
 
         if not self._checkOutputInfo(context):
-            # Invoking props dialog that warns the user that the new render job will
-            # overwrite the render result
-            self._centerDialog(context, event)
-            return context.window_manager.invoke_props_dialog(self, width=400)
+            if not isVRayRunning():
+                return {'CANCELLED'}
+
+            # The V-Ray server shows the dialog, so that it is not hidden behind the VFB window.
+            # The render is started when the user confirms it.
+            title, lines = self._getConfirmationText()
+            isInvalidOutputPath = self.errorType in (__class__._ErrorType.InvalidFolderName,
+                                                      __class__._ErrorType.InvalidFileName)
+            vfb_event_handler.VfbEventHandler.requestRenderConfirmation(
+                title, lines,
+                showAlwaysAsk=(self.errorType == __class__._ErrorType.FileExists),
+                confirmButtonText=("Render without saving" if isInvalidOutputPath else "Render"),
+                forceAnimationMode=self.forceMode,
+                uiRegionContext=self._getUIRegionContext())
+            return {'CANCELLED'}
 
         return self.execute(context)
 
 
-    def draw(self, context):
-        layout = self.layout
+    def _getConfirmationText(self) -> tuple[str, list[str]]:
+        """ Return the title and the message lines of the dialog for the failed output check """
+        title = ""
+        lines = []
 
         match self.errorType:
             case __class__._ErrorType.InvalidFolderName | __class__._ErrorType.InvalidFileName:
                 alias = 'folder' if self.errorType == __class__._ErrorType.InvalidFolderName else 'file'
-                layout.label(text=f"The output {alias} name for the rendered image(s) is empty or invalid.")
+                title = f"The output {alias} name for the rendered image(s) is empty or invalid."
 
                 if self.errorMsg:
-                    layout.label(text=f"    {self.errorMsg}.")
+                    lines.append(f"{self.errorMsg}.")
 
-                layout.label(text="Render output will not be saved.")
-                layout.label(text="Do you still want to render?")
+                lines.append("Render output will not be saved.")
+                lines.append("Do you still want to render?")
 
             case __class__._ErrorType.FileExists:
-                layout.label(text="One or more existing output images will be overwritten.")
-                layout.label(text="Proceed?")
-                layout.prop(context.scene.vray.SettingsOutput, "output_overwrite_warn", text="Always ask me.")
+                title = "One or more existing output images will be overwritten."
+                lines.append("Proceed?")
 
             case _:
                 assert not f'Invalid message selector: {self.errorType}'
 
-        self._cursorWarp(context)
+        return title, lines
 
 
 class VRAY_OT_set_render_mode(VRayOperatorBase):
@@ -894,7 +918,7 @@ class VRAY_OT_export_vrscene(VRAY_OT_message_box_base):
             return {'CANCELLED'}
 
         if not _validateFramesList(context):
-            self.report({'WARNING'}, f"Invalid frames list, export aborted. See console log for details.")
+            self.report({'WARNING'}, "Invalid frames list, export aborted. See console log for details.")
             return {'CANCELLED'}
         
         debug.report('INFO', 'Started .vrscene export. Blender UI will be unresponsive until the operation is complete.')
@@ -1105,20 +1129,6 @@ class VRAY_OT_cloud_submit(VRAY_OT_message_box_base):
         self._cursorWarp(context)
 
 
-class VRAY_OT_copy_plugin_version(VRayOperatorBase):
-    bl_idname       = "vray.copy_plugin_version"
-    bl_label        = "Copy V-Ray plugin version to clipboard"
-    bl_description  = "Copy to clipboard the version of the V-Ray plugin with which the scene was last saved."
-
-    def execute(self, context):
-        version = getSceneVersionString()
-        debug.printAlways(f">>> Scene was created with VRay for Blender version [{version}]")
-        sys_utils.copyToClipboard(version)
-
-        debug.report('INFO', 'Plugin version copied to clipboard.')
-        return {'FINISHED'}
-
-
 class VRAY_OT_upgrade_scene(VRAY_OT_message_box_base):
     bl_idname       = "vray.upgrade_scene"
     bl_label        = "Update Blender scene to the current version of the V-Ray plugin"
@@ -1150,7 +1160,7 @@ class VRAY_OT_upgrade_scene(VRAY_OT_message_box_base):
             addonUpgradeNum = getAddonUpgradeNumber()
 
             # invoke() won't be called in headless mode so perform the same version number checks here
-            if sceneUpgradeNum != addonUpgradeNum:
+            if sceneUpgradeNum < addonUpgradeNum:
                 if upgradeScene(sceneUpgradeNum, addonUpgradeNum):
                     self.report({ 'INFO' }, "Your scene has been upgraded")
                     return {'FINISHED'}
@@ -1167,6 +1177,10 @@ class VRAY_OT_upgrade_scene(VRAY_OT_message_box_base):
         if sceneUpgradeNum == '0000':
             # Scene was produced by Blender with no V-Ray installed, no need to upgrade.
             # The latest version will be set to the scene when it is saved.
+            return {'CANCELLED'}
+
+        if sceneUpgradeNum > addonUpgradeNum:
+            # Saved by a newer add-on, whose scripts would run again on its data if the number were lowered.
             return {'CANCELLED'}
 
         # Often the scene will not need to be upgarded because it does not contain data that needs
@@ -1323,7 +1337,7 @@ class VRAY_OT_url_open(VRayOperatorBase):
         bpy.ops.wm.url_open(url=self.url)
         return {'FINISHED'}
     
-    @classmethod
+    @classmethod  # type: ignore[no-redef]
     def description(cls, context, properties):
         if properties.description:
             return properties.description
@@ -1520,7 +1534,6 @@ def getRegClasses():
         VRAY_OT_export_vrscene,
         VRAY_OT_cloud_submit,
 
-        VRAY_OT_copy_plugin_version,
         VRAY_OT_upgrade_scene,
 
         VRAY_OT_testing_log_marker,

@@ -7,7 +7,7 @@ import bpy
 
 from vray_blender import plugins
 from vray_blender.lib.names import syncObjectUniqueName
-from vray_blender.nodes import sockets as SocketUtils, utils as NodeUtils
+from vray_blender.nodes import utils as NodeUtils
 from vray_blender.nodes.nodes import vrayNodeUpdate
 from vray_blender.lib.image_utils import subscribeToBitmapImageUpdates, applyDetectedSequenceRange
 from vray_blender.lib.mixin import VRayNodeBase
@@ -39,6 +39,10 @@ def _setImageSource(self, value):
         if image.source == 'SEQUENCE' and not wasSequence:
             # Auto-detect the frame range from the files on disk when switching to Image Sequence.
             applyDetectedSequenceRange(self.texture.image_user, image)
+
+        # A virtual property has no update callback
+        from vray_blender.preview.thumbs import service as thumbService
+        thumbService.invalidateNode(self)
 
 
 class VRayNodeMetaImageTexture(VRayNodeBase):

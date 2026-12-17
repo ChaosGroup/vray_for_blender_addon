@@ -11,7 +11,6 @@ from vray_blender import debug
 from vray_blender import bl_info as vray_bl_info, UPGRADE_NUMBER
 from vray_blender import build_number
 
-from vray_blender.bin import VRayBlenderLib as vray
 
 def getAddonVersion():
     """ Get the 'version' field of bl_info as a string """
@@ -34,7 +33,6 @@ def getSceneUpgradeNumber(scene: bpy.types.Scene = None):
         linked from a source file during append) to read that scene's number.
     """
 
-    from vray_blender.lib.blender_utils import isDefaultScene
 
     scene = scene or bpy.context.scene
     upgradeNum = scene.vray.Exporter.vrayAddonUpgradeNumber
@@ -103,8 +101,8 @@ def getBuildVersionString():
             buildVer = build_number.BUILD[0:7]
             return f"{vrayVerString}, revision {buildVer} from {buildDate}"
 
-    except (KeyError, IndexError):
-        raise Exception("Could not read V-Ray addon data!")
+    except (KeyError, IndexError) as e:
+        raise Exception("Could not read V-Ray addon data!") from e
 
 
 def getSceneVersionString(scene: bpy.types.Scene = None):
@@ -201,7 +199,7 @@ def upgradeScene(fromUpgradeNum: str, toUpgradeNum: str, writeSceneNumber: bool 
         upgradeModule = None
 
         if (upgradeModule := importModule(upgradeScriptModule)) is None:
-            debug.reportError(f'Scene version update failed. See console log for details.')
+            debug.reportError('Scene version update failed. See console log for details.')
             return False
 
         debug.printDebug(f"Running version update script {upgradeScriptModule}")
@@ -220,7 +218,7 @@ def upgradeScene(fromUpgradeNum: str, toUpgradeNum: str, writeSceneNumber: bool 
             if writeSceneNumber:
                 setSceneUpgradeNumber(int(upgradeNum))
         except  Exception as e:
-            debug.reportError(f'Scene version update failed. See console log for details.', exc=e)
+            debug.reportError('Scene version update failed. See console log for details.', exc=e)
             return False
 
     debug.printAlways("Scene successfully updated to current VRay for Blender version.")
@@ -289,7 +287,7 @@ def checkIfSceneNeedsUpgrade(fromUpgradeNum: str, toUpgradeNum: str):
         upgradeModule = None
 
         if (upgradeModule := importModule(upgradeScriptModule)) is None:
-            debug.reportError(f"Scene version updatecheck failed. See console log for details.")
+            debug.reportError("Scene version updatecheck failed. See console log for details.")
             return False
 
         # Gate scripts' per-datablock iterations (scopedForUpgrade) to this script.
@@ -299,7 +297,7 @@ def checkIfSceneNeedsUpgrade(fromUpgradeNum: str, toUpgradeNum: str):
             if upgradeModule.check():
                 return True
         except  Exception as e:
-            debug.reportError(f"Scene version upgdate check failed. See console log for details.", exc=e)
+            debug.reportError("Scene version upgdate check failed. See console log for details.", exc=e)
             return False
 
     return False

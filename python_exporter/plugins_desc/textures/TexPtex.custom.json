@@ -4,6 +4,10 @@
         {
             "attr": "ptex_file",
             "subtype": "FILE_PATH"
+        },
+        {
+            "attr": "alpha_type",
+            "default": "0"
         }
     ],
     "Options": {

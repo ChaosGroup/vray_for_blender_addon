@@ -29,7 +29,7 @@ from vray_blender.nodes.sockets import addInput, getChannelOutput, moveExtendSoc
 from vray_blender.nodes.specials.material import getMaterialSockets
 from vray_blender.nodes.utils import getNodeByType, getOutputNode, getLightOutputNode, DisableAutoConnect
 from vray_blender.nodes.operators.wrangler.helpers import _OUTPUT_BY_TREE_TYPE
-from vray_blender.nodes.operators.wrangler.poll import isVrayEditor, hasEditTree, hasSelection
+from vray_blender.nodes.operators.wrangler.poll import isVrayEditor, hasEditTree
 from vray_blender.nodes.operators.wrangler.pbr_import import _newBitmap
 from vray_blender.nodes.slots import tryLink
 
@@ -319,6 +319,8 @@ class VRAY_OT_WR_add_hdri(VRayOperatorBase, ImportHelper):
 
     def draw(self, context):
         layout = self.layout
+        layout.use_property_split = True
+        layout.use_property_decorate = False
         layout.prop(self, 'relative_path')
         layout.separator()
         layout.prop(self, 'link_gi')

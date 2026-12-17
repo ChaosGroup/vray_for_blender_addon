@@ -3,7 +3,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 import bpy
-from vray_blender import debug
 from vray_blender.engine import forceCompositorRefresh
 from vray_blender.lib.mixin import VRayNodeBase
 from vray_blender.nodes.sockets import addInput, getChannelOutput, getSpecialChannelSocket, moveExtendSocketToBottom

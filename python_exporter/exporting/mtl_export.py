@@ -4,18 +4,21 @@
 
 import bpy
 
-from vray_blender.exporting.node_export import *
-from vray_blender.exporting.node_export import _exportBrdfLightConverter, _exportUVWGenToBrdfConverter
-from vray_blender.exporting.tools import *
-from vray_blender.lib.defs import *
+from vray_blender.bin import VRayBlenderLib as vray
+from vray_blender.exporting.node_export import (_exportBrdfLightConverter, _exportUVWGenToBrdfConverter,
+                                                exportNodeTree, exportPluginWithStats, exportVRayNode)
+from vray_blender.lib import export_utils
+from vray_blender.exporting.tools import getFarNodeLink, getInputSocketByName, isObjectOrphaned
+from vray_blender.lib.names import Names
+from vray_blender.lib.defs import AColor, AttrPlugin, ExporterBase, ExporterContext, NodeContext, PluginDesc, SceneStats
 from vray_blender.exporting.plugin_tracker import TrackObj, TrackNode, getObjTrackId, getNodeTrackId, log as trackerLog
 from vray_blender.exporting.update_tracker import UpdateTarget, UpdateTracker, UpdateFlags
 from vray_blender.nodes import utils as NodesUtils
 from vray_blender.plugins import findPluginModule
 
 
-def hasCyclesVolumeLink(outputNode: bpy.types.Node):
-    """ True when a Cycles material output's 'Volume' socket is connected. """
+def hasVolumeLink(outputNode: bpy.types.Node):
+    """ True when a material output's 'Volume' socket is connected. """
     sock = getInputSocketByName(outputNode, 'Volume')
     return (sock is not None) and (getFarNodeLink(sock, requireCompatibleNode=False) is not None)
 
@@ -222,12 +225,14 @@ class MtlExporter(ExporterBase):
         with nodeCtx:
             if not (nodeLink  := _getOutputNodeLink()):
                 # The output node has nothing connected to it. This is a normal situation when the BRDF
-                # is changed, so don't report it to the status field.
-                NodeContext.registerError(f"No tree connected to output node in material '{mtl.name}'")
+                # is changed, so don't report it to the status field. A volume-only material has no surface.
+                isVolumeOnly = hasVolumeLink(outputNode)
+                if not isVolumeOnly:
+                    NodeContext.registerError(f"No tree connected to output node in material '{mtl.name}'")
                 if isConversion:
                     return None, SceneStats()
 
-                if (not isVRayMtl) and hasCyclesVolumeLink(outputNode):
+                if (not isVRayMtl) and isVolumeOnly:
                     mtlPlugin = MtlExporter.exportTransparentMaterial(self)
                 else:
                     mtlPlugin = MtlExporter.exportDefaultMaterial(self)

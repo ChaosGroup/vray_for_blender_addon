@@ -4,7 +4,8 @@
 
 import bpy
 
-from vray_blender.lib import blender_utils
+from vray_blender import features
+from vray_blender.lib import blender_utils, engine_utils
 from vray_blender.lib.draw_utils import UIPainter
 from vray_blender.plugins import getPluginModule
 from vray_blender.nodes.utils import getNodeByType, treeHasNodes
@@ -92,12 +93,59 @@ class VRAY_PT_VRayDecal(classes.VRayGeomPanel):
         painter = UIPainter(context, vrayDecalModule, propGroup, decalNode)
         painter.renderPluginUI(self.layout)
 
+class VRAY_PT_VDBVolume(classes.VRayGeomPanel):
+    bl_label  = "Render"
+
+    @classmethod
+    def poll(cls, context):
+        return features.isEnabled(features.Feature.VOLUMES) and classes.VRayGeomPanel.poll(context) and (context.volume is not None)
+
+    def draw(self, context):
+        if engine_utils.isGPUEngine(context.scene):
+            self.layout.label(text="Volumes render with the V-Ray CPU engine only", icon='ERROR')
+        volume = context.volume
+        col = self.layout.column()
+        col.use_property_split = True
+        col.use_property_decorate = False
+        col.prop(volume.render, "space")
+        col.prop(volume.render, "step_size")
+        col.prop(volume, "velocity_grid")
+        col.prop(volume, "velocity_unit")
+        col.prop(volume, "velocity_scale")
+
+class VRAY_PT_GeomEnmesh(classes.VRayGeomPanel):
+    bl_label  = "V-Ray Enmesh"
+    vray_icon = "VRAY_ENMESH"
+
+    @classmethod
+    def poll(cls, context):
+        return classes.VRayGeomPanel.poll(context) and context.object.vray.isVRayEnmesh
+
+    def draw(self, context):
+        obj = context.object
+
+        if obj.type != "MESH":
+            return
+
+        propGroup = obj.data.vray.GeomEnmesh
+        pluginModule = getPluginModule('GeomEnmesh')
+
+        if pluginModule.isSourceAlsoReference(propGroup):
+            self.layout.label(text="The surface is ignored as a reference", icon='ERROR')
+
+        painter = UIPainter(context, pluginModule, propGroup)
+        painter.renderPluginUI(self.layout)
+
+
 def getRegClasses():
+    enmeshPanels = (VRAY_PT_GeomEnmesh,) if features.isEnabled(features.Feature.ENMESH) else ()
+
     return (
         VRAY_PT_VRayScene,
         VRAY_PT_VRayProxy,
-        VRAY_PT_VRayDecal
-    )
+        VRAY_PT_VRayDecal,
+        VRAY_PT_VDBVolume,
+    ) + enmeshPanels
 
 
 # Hide default Blender data panels for V-Ray special object types (Proxy, Scene, Decal, Fur).
@@ -136,7 +184,9 @@ def _hidePanels():
                 def vrayPoll(cls, context):
                     obj = context.object
                     if obj and hasattr(obj, 'vray'):
-                        if obj.vray.isVRayDecal or obj.vray.isVRayFur:
+                        if obj.vray.isVRayDecal or obj.vray.isVRayFur or obj.vray.isVRayEnmesh:
+                            # The gizmo mesh of a decal / fur / enmesh is generated, so editing its
+                            # attributes, shape keys etc. is meaningless.
                             return False
                         if blender_utils.isNonGeometryExportedAsGeometry(obj):
                             # Empty-backed V-Ray geometry (Gaussian splats, infinite plane,
@@ -177,21 +227,24 @@ _COMPAT_PANEL_MODULES = (
     'properties_data_speaker',
 )
 
+# Stock panels V-Ray replaces with its own.
+_REPLACED_PANELS = {'DATA_PT_volume_render'}
+
 
 def _setCompatEngines(add: bool):
     import importlib
 
-    for moduleName in _COMPAT_PANEL_MODULES:
+    volumeModules = ('properties_data_volume',) if features.isEnabled(features.Feature.VOLUMES) else ()
+    for moduleName in _COMPAT_PANEL_MODULES + volumeModules:
         module = importlib.import_module(f'bl_ui.{moduleName}')
-        for member in dir(module):
+        for member in set(dir(module)) - _REPLACED_PANELS:
             subclass = getattr(module, member)
             try:
-                for compatEngine in classes.VRayEngines:
-                    if add:
-                        subclass.COMPAT_ENGINES.add(compatEngine)
-                    else:
-                        subclass.COMPAT_ENGINES.remove(compatEngine)
-            except:
+                if add:
+                    subclass.COMPAT_ENGINES.add(classes.VRAY_RENDER_ENGINE)
+                else:
+                    subclass.COMPAT_ENGINES.remove(classes.VRAY_RENDER_ENGINE)
+            except Exception:
                 pass
 
 

@@ -45,6 +45,7 @@ namespace VRayForBlender {
 		virtual void abortRender() {}
 		virtual bool imageWasUpdated() {return false;}
 		virtual bool isRenderReady() {return false;}
+		virtual void setRedrawEngine(uintptr_t /*engine*/) {}
 	};
 
 
@@ -71,6 +72,9 @@ public:
 
 	void    renderStart(RenderPass * renderPass, nb::callable&& cbImageUpdated, bool imageToBlender) { m_policy->renderStart(renderPass, std::move(cbImageUpdated), imageToBlender); }
 	void    renderEnd()                  { m_policy->renderEnd(); }
+	void    restartBegin()               { m_exporter->restartBegin(); }
+	void    restartEnd()                 { m_exporter->restartEnd(); }
+	void    setViewportRenderElement(const std::string& name, bool rawData) { m_exporter->setViewportRenderElement(name, rawData); }
 	void    renderFrame()                { m_policy->renderFrame();}
 	void    continueRenderSequence()     { m_policy->continueRenderSequence(); }
 	void    renderSequence				 (const vray::AttrList<int>& sequences)	{ m_policy->renderSequence(sequences);}
@@ -89,6 +93,7 @@ public:
 	void          exportMesh(MeshDataPtr mesh, bool asyncExport);
 	void          exportHair(HairDataPtr hair);
 	void          exportPointCloud(PointCloudDataPtr pc, bool asyncExport);
+	void          exportGaussianSplats(GaussianSplatDataPtr gs, bool asyncExport);
 	void          exportSmoke(SmokeDataPtr smoke);
 	void          exportInstancer(InstancerDataPtr pc);
 	void          clearFrameData(float upToTime);
@@ -118,6 +123,7 @@ public:
 	std::string   getEngineUpdateMessage(); // Returns status of the renderring in text
 	bool          isRenderReady(); // Indicates that the final rendered image has come
 	bool          imageWasUpdated(); // True when there is updated image for drawing
+	void          setRedrawEngine(uintptr_t engine) { m_policy->setRedrawEngine(engine); } // Blender RenderEngine to tag for redraw on new images, 0 for none
 	bool          vrsceneExportRunning();
 	std::pair<bool, std::string> getVrsceneExportResult() const; // Valid once vrsceneExportRunning() is false
 
@@ -154,20 +160,27 @@ protected:
 	/// invoking it, so capturing only 'this' keeps that copy free of refcount work.
 	nb::callable             m_textureSampledCallback;
 
-	// Python refs owned by asset data handed to async export tasks. A worker cannot release its
-	// ref without taking the GIL, and the main thread only yields the GIL every
+	// Asset data handed to async export tasks, which holds Python refs. A worker cannot release
+	// the data without taking the GIL, and the main thread only yields the GIL every
 	// sys.getswitchinterval() while it churns through the export, so the worker idles there
-	// instead of picking up the next mesh. Workers move the ref here instead - moving an
-	// nb::object only transfers the pointer, so it needs no GIL - and finishExport() drops the
-	// whole batch under a single acquire.
+	// instead of picking up the next job. Workers move the data here instead - moving a
+	// shared_ptr only transfers the pointer, so it needs no GIL - and the next export call or
+	// finishExport() drops the whole batch under a single acquire.
 	std::mutex               m_pendingRefsMtx;
-	std::vector<nb::object>  m_pendingRefs;
+	std::vector<std::shared_ptr<void>> m_pendingRefs;
 
-	/// Hand a Python ref over to be dropped later. Callable without the GIL.
-	void                     queuePendingRef(nb::object&& ref);
+	/// Hand asset data over to be dropped later. Callable without the GIL.
+	void                     queuePendingRef(std::shared_ptr<void>&& data);
 
 	/// Drop every queued Python ref, taking the GIL once for the whole batch.
 	void                     drainPendingRefs();
+
+	/// Run an export job on asset data that holds Python refs: on a worker thread when asyncExport
+	/// is set, otherwise right away. The job is timed as 'timerName' (with " sync" appended when it
+	/// runs right away). An async job hands its data to queuePendingRef() once it is done, and
+	/// each call first drops the data queued so far.
+	template <class Data, class Job>
+	void                     runExportJob(const char* timerName, std::shared_ptr<Data> data, bool asyncExport, Job job);
 
 	std::atomic_bool         m_vrsceneExportInProgress = false; // Waiting for response to a requested .vrscene export operation
 	std::atomic_bool         m_proxyExportInProgress = false;   // Waiting for response to a requested .vrmesh export operation

@@ -6,6 +6,7 @@
 #include "zmq_agent.h"
 
 #include <chrono>
+#include <cstdint>
 #include <vector>
 
 #include <zmq.hpp>
@@ -42,6 +43,7 @@ ZmqAgent::ZmqAgent(zmq::context_t& ctx, const RoutingId& id, ExporterType worker
 	, isClient(isClient)
 	, state(State::Idle)
 	, aborted(false)
+	, wakePending(false)
 {
 }
 
@@ -125,6 +127,19 @@ void ZmqAgent::run(const std::string& endpoint, const ZmqTimeouts& timeoutSettin
 	vassert(state == State::Idle && "Cannot run the same ZmqAgent twice");
 
 	timeouts = timeoutSettings;
+
+	// send() only queues messages and the poller thread sends them when it next goes round its loop. Without a wake
+	// signal that happens only when its receive poll times out, which on Windows takes a whole system timer tick
+	// (about 15.6 ms) rather than the 1 ms asked for.
+	// SCATTER and GATHER (draft API) are thread safe, unlike PAIR, so every thread that calls send() may use wakeSend.
+	const std::string wakeEndpoint = "inproc://zmq-agent-wake-" + std::to_string(reinterpret_cast<uintptr_t>(this));
+	wakeRecv = zmq::socket_t(ctx, ZMQ_GATHER);
+	wakeRecv.set(zmq::sockopt::linger, 0);
+	wakeRecv.bind(wakeEndpoint);
+	wakeSend = zmq::socket_t(ctx, ZMQ_SCATTER);
+	wakeSend.set(zmq::sockopt::linger, 0);
+	wakeSend.connect(wakeEndpoint);
+
 	state = State::Running;
 	pollerThread = std::move(std::thread(&ZmqAgent::pollerLoop, this, endpoint));
 }
@@ -163,6 +178,14 @@ void ZmqAgent::send(zmq::message_t&& payload, ControlMessage msgType /*=ControlM
 
 		std::lock_guard<std::mutex> lock(queueMutex);
 		msgQueue.push_back(std::move(msg));
+
+		if (wakeSend && !wakePending.exchange(true)) {
+			// The C call, as cppzmq throws when ZMQ is shutting down and send() has never thrown. With at most one wake
+			// message in flight, a failure means shutdown. Clear the flag then, so that a later send() tries again.
+			if (zmq_send(wakeSend.handle(), nullptr, 0, ZMQ_DONTWAIT) < 0) {
+				wakePending = false;
+			}
+		}
 	}
 }
 
@@ -196,6 +219,7 @@ void ZmqAgent::pollerLoop(std::string endpoint) {
 
 			pollerRecv.add(sock, zmq::event_flags::pollin);
 			pollerSend.add(sock, zmq::event_flags::pollout);
+			pollerRecv.add(wakeRecv, zmq::event_flags::pollin);
 
 			// Try to send all outstanding messages. In case of connection loss,
 			// an error will be received from ZmqRouter and the poller loop will exit.
@@ -229,6 +253,13 @@ void ZmqAgent::pollerLoop(std::string endpoint) {
 	}
 
 	trace("Exit poller loop");
+
+	{
+		// Closed here like the connection socket, so that nothing keeps the ZMQ context busy after the loop is over
+		std::lock_guard<std::mutex> lock(queueMutex);
+		wakeSend.close();
+		wakeRecv.close();
+	}
 
 	msgCallback   = nullptr;
 	errorCallback = nullptr;
@@ -310,10 +341,26 @@ void ZmqAgent::sendPending(zmq::poller_t<>& pollerSend) {
 void ZmqAgent::recvPending(zmq::poller_t<>& pollerRecv) {
 
 	static const auto pollTimeout = 1ms;
-	std::vector<zmq::poller_event<>> events(1);
+	std::vector<zmq::poller_event<>> events(2);
 
-	const auto numMessages = pollerRecv.wait_all(events, pollTimeout);
-	if (numMessages == 0) {
+	const auto numEvents = pollerRecv.wait_all(events, pollTimeout);
+
+	zmq::socket_ref dataSock;
+	for (size_t i = 0; i < numEvents; ++i) {
+		if (events[i].socket == zmq::socket_ref(wakeRecv)) {
+			zmq::message_t wakeMsg;
+			while (wakeRecv.recv(wakeMsg, zmq::recv_flags::dontwait)) {}
+			// Cleared only after draining. Clearing first would let the drain swallow a wake message written in
+			// between, leaving the flag set with nothing left to wake the poller. A message queued before the
+			// flag is cleared is sent by the sendPending() that follows.
+			wakePending = false;
+		}
+		else {
+			dataSock = events[i].socket;
+		}
+	}
+
+	if (!dataSock) {
 		processTick();
 
 		if (idleCallback) {
@@ -324,7 +371,7 @@ void ZmqAgent::recvPending(zmq::poller_t<>& pollerRecv) {
 
 	// Processing a message might take some time and might block sends, so process only the first
 	// available message
-	zmq::multipart_t msg(events[0].socket);
+	zmq::multipart_t msg(dataSock);
 
 	CHECK_ZMQ(msg.size() == 2, "Wrong message format: expecting 2 frames");
 
@@ -411,12 +458,13 @@ void ZmqAgent::handshake(zmq::socket_ref sock) {
 		CHECK_ZMQ(response.size() == 2, "Invalid handshake response: 2 frames expected");
 
 		const auto msgType = *response[0].data<ControlMessage>();
-		const auto version = *response[1].data<Version>();
 
-		CHECK_ZMQ(version == ZMQ_PROTOCOL_VERSION, Msg("Wrong protocol version", version));
-
-		CHECK_ZMQ(msgType != ControlMessage::ERR, "Peer encountered an error");
+		// On ERR the payload is the peer's error text, not a version number
+		CHECK_ZMQ(msgType != ControlMessage::ERR, Msg("Peer encountered an error:", response[1].to_string()));
 		CHECK_ZMQ(msgType == ControlMessage::CONNECTED, "Wrong handshake message type");
+
+		const auto version = *response[1].data<Version>();
+		CHECK_ZMQ(version == ZMQ_PROTOCOL_VERSION, Msg("Wrong protocol version", version, ", expected", ZMQ_PROTOCOL_VERSION));
 
 		trace("Handshake complete");
 	}

@@ -2,23 +2,27 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-import bpy
+import math
 
-from vray_blender.exporting.tools import *
+import bpy
+from mathutils import Matrix
+
+from vray_blender.exporting.tools import (buildObjectSceneName, getFarNodeLink, getInputSocketByAttr,
+                                          getSceneNameOfObject, isObjectOrphaned)
 from vray_blender.exporting.plugin_tracker import getObjTrackId, getNodeTrackId, TrackObj, log as trackerLog
 from vray_blender.exporting.update_tracker import UpdateFlags, UpdateTracker, UpdateTarget
 from vray_blender.exporting.node_export import exportNodeTree
 from vray_blender.lib.lib_utils import  LightVrayTypeToBlender, getLightPropGroup, getLightPluginType
-from vray_blender.lib.defs import *
+from vray_blender.lib.blender_utils import getBackgroundSets
+from vray_blender.lib.defs import AttrPlugin, ExporterBase, ExporterContext, NodeContext, PluginDesc
 from vray_blender.lib.names import Names
 from vray_blender.lib.settings_defs import LightSelectMode
-from vray_blender.lib import export_utils, plugin_utils
+from vray_blender.lib import export_utils, night_sky, plugin_utils
 from vray_blender.nodes import tree_defaults
 from vray_blender.nodes.tools import isVrayNodeTree
 from vray_blender.nodes.utils import getLightOutputNode
 from vray_blender.plugins.light.LightMesh import getLightMeshPluginName
-
-
+from vray_blender.lib.engine_utils import pollEngine
 from vray_blender.bin import VRayBlenderLib as vray
 from vray_blender import debug
 
@@ -29,22 +33,35 @@ ANGLE_EPSILON = 0.000001
 # determine which lights have been added to the scene since the last update.
 knownLights = set()
 
-def fixSceneLights():
+# Scene and engine of the last fixSceneLights() run, None for a full run on the next update
+_lightFixKey = None
+
+def fixSceneLights(depsgraph: bpy.types.Depsgraph):
     """ For stock Blender lights, translate the Blender properties used for displaying the light gizmos
         into properties supported by V-Ray.
         Create V-Ray node trees for the newly added V-Ray lights.
 
+        Runs only when a light or collection was updated (a new light, a light or light tree edit, linked
+        objects), or the scene or render engine changed since the last run.
+
         NOTE: This function should be called from a context outside the depsgraph update procedure.
     """
-    global knownLights
+    global knownLights, _lightFixKey
 
-    isVRayEngine = (bpy.context.engine == 'VRAY_RENDER_RT')
+    isVRayEngine = pollEngine(bpy.context)
+
+    key = (bpy.context.scene.as_pointer(), isVRayEngine)
+    if key == _lightFixKey and not (depsgraph.id_type_updated('LIGHT') or depsgraph.id_type_updated('COLLECTION')):
+        return
+    _lightFixKey = key
 
     if isVRayEngine:
         for l in [o for o in bpy.context.scene.objects if o.type == 'LIGHT']:
 
             light = l.data
 
+            # Done before syncLightOutputNodeType() copies the light's property group into a node
+            # of its new type, as the node's update callbacks would otherwise overwrite the Blender values.
             match light.type:
                 case 'AREA':
                     _fixBlenderRectLight(light)
@@ -52,6 +69,7 @@ def fixSceneLights():
                 case 'SPOT':
                     _fixBlenderSpotLight(light)
 
+            tree_defaults.syncLightOutputNodeType(light)
 
             # Blender always creates a node tree for lights starting with version 5.1.
             # If the active render engine is V-Ray, also add a V-Ray node tree.
@@ -63,6 +81,13 @@ def fixSceneLights():
 
     if bpy.app.version >= (5, 1, 0):
         knownLights = set(getObjTrackId(l) for l in bpy.data.lights)
+
+
+def markLightsKnown(lights):
+    """ Mark loaded, appended or linked lights as known, so fixSceneLights() does not convert them. """
+    global _lightFixKey
+    knownLights.update(getObjTrackId(l) for l in lights)
+    _lightFixKey = None
 
 
 
@@ -86,30 +111,97 @@ def syncLightMeshInfo(exporterCtx: ExporterContext):
             exporterCtx.updatedMeshLightsInfo.add(updateInfo)
 
 
-def collectLightMixInfo(exporterCtx: ExporterContext):
-    """ At the start of an export, collect information required to correctly export LightMix """
+def _getLightMixNode(scene: bpy.types.Scene):
+    """ Return the LightMix render channel node connected in the world of 'scene', or None """
     from vray_blender.engine.render_elements import iterChannelLinks
 
-    if (world := exporterCtx.dg.scene.world) and isVrayNodeTree(world.node_tree, 'WORLD'):
+    if (world := scene.world) and isVrayNodeTree(world.node_tree, 'WORLD'):
         # iterChannelLinks walks the channels container's inputs across any group
         # boundaries via getFarNodeLink, so a LightMix node inside a VRayGroup is
         # discovered just as well as one at the root of the world tree.
         for _inSock, node in iterChannelLinks(world):
             if node.bl_idname == 'VRayNodeRenderChannelLightMix':
-                exporterCtx.activeLightMixNode = node
-                break
+                return node
+    return None
+
+
+def collectLightMixInfo(exporterCtx: ExporterContext):
+    """ At the start of an export, collect information required to correctly export LightMix """
+    if lightMixNode := _getLightMixNode(exporterCtx.dg.scene):
+        exporterCtx.activeLightMixNode = lightMixNode
 
     if exporterCtx.activeLightMixNode:
-        # Store list of lights by collection
-        registeredLights = []
-        for coll in bpy.data.collections:
-            if lights := [o for o in coll.objects if o.type == 'LIGHT']:
-                exporterCtx.lightCollections[coll] = lights
-                registeredLights.extend(lights)
+        # The objects of background set scenes without their own LightMix get no LightMix channels.
+        # Production reuses the context for every animation frame, so reset it on each call.
+        exporterCtx.noLightMixObjects = set()
+        setScenes = [s for s, _ in exporterCtx.backgroundSets]
+        if setScenesWithoutLightMix := [s for s in setScenes if not _getLightMixNode(s)]:
+            scenesWithLightMix = [exporterCtx.dg.scene] + [s for s in setScenes if s not in setScenesWithoutLightMix]
+            lightMixObjects = {o for s in scenesWithLightMix for o in s.collection.all_objects}
+            exporterCtx.noLightMixObjects = {o for s in setScenesWithoutLightMix for o in s.collection.all_objects \
+                                                if o not in lightMixObjects}
 
-        # Store a special list of all lights not part of any collection
-        freeLights = [o for o in exporterCtx.dg.objects if (o.type == 'LIGHT') and (o.original not in registeredLights)]
+        # The light groups are exported only on full exports. IPR calls this on every update.
+        if not exporterCtx.fullExport:
+            return
+
+        lightGroups = groupLightsByCollection(exporterCtx.dg)
+        exporterCtx.lightCollections.update(lightGroups)
+        registeredLights = {o for lights in lightGroups.values() for o in lights}
+
+        # Store a special list of all lights not part of any top-level scene collection
+        freeLights = [o for o in exporterCtx.dg.objects if (o.type == 'LIGHT') \
+                        and (o.original not in registeredLights) and (o.original not in exporterCtx.noLightMixObjects)]
         exporterCtx.lightCollections[""] = freeLights
+
+
+def groupLightsByCollection(dg: bpy.types.Depsgraph):
+    """ Group the lights by top-level collection of the scene and of its background set scenes
+        which have their own LightMix, as exported by the 'grouped' LightMix mode.
+
+        Lights in nested collections are grouped under their top-level collection. A light linked
+        to several collections goes to the first one through which it is rendered, so that the sum
+        of all LightMix channels matches the total lighting of the scene. A light which is not
+        rendered at all (e.g. the source of a collection instance) goes to the first collection
+        containing it, so that its instances are grouped there.
+
+        Returns:
+            dict: top-level collection => list of original light objects
+    """
+    renderedLights = {o.original for o in dg.objects if o.type == 'LIGHT'}
+
+    topLevelLayerColls = list(dg.view_layer.layer_collection.children)
+    for setScene, setViewLayer in getBackgroundSets(dg.scene):
+        if _getLightMixNode(setScene):
+            topLevelLayerColls.extend(setViewLayer.layer_collection.children)
+
+    def isCollectionEvaluated(layerColl: bpy.types.LayerCollection):
+        hidden = layerColl.collection.hide_render if (dg.mode == 'RENDER') else layerColl.collection.hide_viewport
+        return not (layerColl.exclude or hidden)
+
+    def evaluatedObjects(layerColl: bpy.types.LayerCollection):
+        if isCollectionEvaluated(layerColl):
+            yield from layerColl.collection.objects
+            for child in layerColl.children:
+                yield from evaluatedObjects(child)
+
+    groups = {}
+    registeredLights = set()
+
+    def addLights(coll: bpy.types.Collection, objects):
+        for o in objects:
+            if (o.type == 'LIGHT') and (o not in registeredLights):
+                groups.setdefault(coll, []).append(o)
+                registeredLights.add(o)
+
+    for layerColl in topLevelLayerColls:
+        addLights(layerColl.collection, (o for o in evaluatedObjects(layerColl) if o in renderedLights))
+
+    for layerColl in topLevelLayerColls:
+        addLights(layerColl.collection, (o for o in layerColl.collection.all_objects if o not in renderedLights))
+
+    # Keep the order of the collections in the scene
+    return {lc.collection: groups[lc.collection] for lc in topLevelLayerColls if lc.collection in groups}
 
 
 def getLightMeshInstanceNames(exporterCtx: ExporterContext, baseLightPluginName: str):
@@ -169,17 +261,21 @@ def _fixBlenderSpotLight(spotLight: bpy.types.Light):
     # Lights have two different propgroups for legacy and node lights, get the correct one
     propGroup = getLightPropGroup(spotLight, 'LightSpot')
 
+    # spot_blend is always positive while penumbraAngle may be both positive (outside) and negative (inside).
+    # There is no way to make Blender's gizmo show outside penumbra. In the positive penumbra case,
+    # 'spot_blend' will stay at 0 but we don't want to transfer that value back to the penumbraAngle
+    syncedSpotBlend = max(-propGroup.penumbraAngle / propGroup.coneAngle, 0)
+    blendChanged = (abs(spotLight.spot_blend - syncedSpotBlend) > ANGLE_EPSILON) and (spotLight.spot_blend != 0)
+
     if propGroup.coneAngle != spotLight.spot_size:
         propGroup.coneAngle = spotLight.spot_size
-        spotLight.spot_blend = max(-propGroup.penumbraAngle / propGroup.coneAngle, 0)
-    else:
-        # spot_blind is always positive while penumbraAngle may be both positive (outside) and negative (inside).
-        # There is no way to make Blender's gizmo show outside penumbra. In the positive penumbra case,
-        # 'spot_blend' will stay at 0 but we don't want to transfer that value back to the penumbraAngle
-        oldSpotBlend = max(-propGroup.penumbraAngle / propGroup.coneAngle, 0)
+        if not blendChanged:
+            # Only the cone changed, as through the gizmo, so the penumbra angle is kept.
+            spotLight.spot_blend = max(-propGroup.penumbraAngle / propGroup.coneAngle, 0)
 
-        if (abs(spotLight.spot_blend - oldSpotBlend) > ANGLE_EPSILON) and (spotLight.spot_blend != 0):
-            propGroup.penumbraAngle = -(propGroup.coneAngle * spotLight.spot_blend)
+    # The blend changed, possibly together with the cone (e.g. both edited while another render engine was active).
+    if blendChanged:
+        propGroup.penumbraAngle = -(propGroup.coneAngle * spotLight.spot_blend)
 
 
 def _setLightRectLightAttrs(areaLight: bpy.types.AreaLight, pluginDesc):
@@ -196,6 +292,28 @@ def _setLightRectLightAttrs(areaLight: bpy.types.AreaLight, pluginDesc):
     rectTex = pluginDesc.getAttribute("rect_tex")
     if type(rectTex) is AttrPlugin and not rectTex.isEmpty():
         pluginDesc.setAttribute("use_rect_tex", True)
+
+
+def _setSunLightNightSkyAttrs(scene: bpy.types.Scene, light: bpy.types.Light, sunLight, pluginDesc):
+    """ Set the night sky north and, when synced with Sun Position, its location and UTC time. """
+    if locTime := night_sky.getSyncedLocationTime(scene, light, sunLight):
+        utc = locTime.utc
+        for attrName, value in (("stars_latitude",     math.radians(locTime.latitude)),
+                                ("stars_longitude",    math.radians(locTime.longitude)),
+                                ("stars_date_day",     utc.day),
+                                ("stars_date_month",   utc.month),
+                                ("stars_date_year",    utc.year),
+                                ("stars_time_hours",   utc.hour),
+                                ("stars_time_minutes", utc.minute),
+                                ("stars_time_seconds", utc.second),
+                                ("stars_time_zone",    0.0),
+                                ("stars_time_dst",     False)):
+            pluginDesc.setAttribute(attrName, value)
+        northAngle = locTime.northAngle
+    else:
+        northAngle = sunLight.stars_north_angle
+
+    pluginDesc.setAttribute("stars_north_vector", night_sky.northVector(northAngle))
 
 
 def _customExportLightNode(nodeCtx: NodeContext, pluginDesc: PluginDesc):
@@ -296,7 +414,7 @@ class LightExporter(ExporterBase):
         trackerUpdates = UpdateTracker.getUpdatesOfType(UpdateTarget.LIGHT, UpdateFlags.ALL)
         updatedTrackerLightSIDs = {m[0] for m in trackerUpdates}
 
-        dgUpdates = self.dgUpdates['transform'].union(self.dgUpdates['geometry'])
+        dgUpdates = self.dgUpdates['transform'].union(self.dgUpdates['geometry'], self.dgUpdates['animated'])
 
         # Editing a light's node tree tags only the tree, not the light.
         def lightIsUpdated(ob: bpy.types.Object):
@@ -309,6 +427,7 @@ class LightExporter(ExporterBase):
         # For any change affecting the light itself, the 'transform' and/or 'geometry' update flag of its object
         # or data will be set The 'shading' flag is set when any changes in the scene affect the light
         # ( e.g. might be caused by changes to the world), this is why we do not check it here.
+        # Keyframed and driven values are caught by 'animated', see ExporterContext.dgUpdates.
         updatedLights = {o for o in sceneLightObjs if self.fullExport or lightIsUpdated(o)}
 
 
@@ -327,13 +446,22 @@ class LightExporter(ExporterBase):
                 return self.motionBlurBuilder.getObjectsForExport(updatedLights)
             return updatedLights
 
+        if self.fullExport and self._getLightMix():
+            # Clear the Transfer to Scene mapping before the lights are exported, because each light
+            # with its own LightMix channel adds its entry while it is being exported.
+            from vray_blender.engine.light_mix_transfer import getLightMixMapping
+            getLightMixMapping().clear()
+
         # All plugins for lights which should not be exported have been removed from VRay and the tracker
         # by the prune procedure. From the rest, export only the updated visible nodes.
         for obj in [o.evaluated_get(self.dg) for o in lightsForExport()]:
             with self.objectContext.push(obj):
                 self.exportLight(obj)
 
-        self._syncLightVisibility(sceneLightObjs)
+        # Resend the enabled states only if a light's settings, visibility or export changed
+        fullSync = (not self.interactive) or self.fullExport or self.allObjectsChanged
+        if fullSync or updatedLights or self.objectsWithUpdatedVisibility or self.dg.id_type_updated('LIGHT'):
+            self._syncLightVisibility(sceneLightObjs)
         self._exportLightMix()
 
 
@@ -422,7 +550,9 @@ class LightExporter(ExporterBase):
         # When a V-Ray node tree is active, all values set through the property pages are disregarded.
         # Any node trees for lights in the preview scenes are not VRay trees, so do not try
         # to export them. Export the light property group instead.
-        if (not self.preview) and (lightNtree := light.node_tree) and (lightNode := getLightOutputNode(lightNtree)):
+        # A node of another type is stale until fixSceneLights() replaces it, so it is skipped too.
+        if (not self.preview) and (lightNtree := light.node_tree) and (lightNode := getLightOutputNode(lightNtree)) \
+                and (lightNode.vray_plugin == pluginType):
             nodeCtx = NodeContext(self, light, self.ctx.scene, self.renderer)
             nodeCtx.nodeTracker   = self.nodeTracker
             nodeCtx.ntree         = lightNtree
@@ -463,7 +593,7 @@ class LightExporter(ExporterBase):
             case "LightRectangle":
                 _setLightRectLightAttrs(light, pluginDesc)
                 pluginDesc.setAttribute("objectID", obj.pass_index)
-            case "LightSphere" | "LightDome" | "LightLuminaire":
+            case "LightSphere" | "LightCylinder" | "LightDome" | "LightLuminaire":
                 pluginDesc.setAttribute("objectID", obj.pass_index)
 
             case "SunLight":
@@ -475,6 +605,9 @@ class LightExporter(ExporterBase):
                     if (constraint.type == 'TRACK_TO') and (constraint.target is not None):
                         pluginDesc.setAttribute("target_transform", constraint.target.matrix_world)
                         break
+
+                sunLight = getattr(lightNode, pluginDesc.type) if lightNode else light.vray.SunLight
+                _setSunLightNightSkyAttrs(self.dg.scene, light, sunLight, pluginDesc)
 
         # Applying the 'transform' attribute. It can be overwritten by plugin description or node.
         if (transMat := pluginDesc.getAttribute("transform")) \
@@ -535,14 +668,7 @@ class LightExporter(ExporterBase):
             pluginName = getPluginName(obj)
             pluginType = getLightPluginType(obj.data)
 
-            # Get the current 'enabled' flag from the correct property source depending
-            # on whether the light has a V-Ray nodetree attached.
-            if (lightNtree := obj.data.node_tree) and (lightNode := getLightOutputNode(lightNtree)):
-                propGroup = getattr(lightNode, pluginType)
-                isEnabled = propGroup.enabled
-            else:
-                propGroup = getattr(obj.data.vray, pluginType)
-                isEnabled = propGroup.enabled
+            isEnabled = getLightPropGroup(obj.data, pluginType).enabled
 
             isVisibleLight = objTrackId in self.visibleObjects
 
@@ -660,7 +786,6 @@ class LightExporter(ExporterBase):
 
         from vray_blender.engine.light_mix_transfer import getLightMixMapping
         lightMixMapping = getLightMixMapping()
-        lightMixMapping.clear()
 
         # Environment and Self-Illumination LightSelect plugins are needed for the Light Mix
         self.exportLightSelect("Environment", LightSelectMode.Environment)
@@ -678,8 +803,8 @@ class LightExporter(ExporterBase):
 
 
     def _exportGroupedLightMix(self):
-        """ For 'grouped' light select mode, export one light select channel for each collection
-            containing lights.
+        """ For 'grouped' light select mode, export one light select channel for each top-level
+            scene collection containing enabled lights.
         """
         if not (self.production or self.iprVFB):
             return
@@ -687,18 +812,20 @@ class LightExporter(ExporterBase):
         from vray_blender.engine.light_mix_transfer import getLightMixMapping
         lightMixMapping = getLightMixMapping()
 
-        for coll in bpy.data.collections:
-            if not (lightObjects := [o for o in coll.all_objects if o.type == 'LIGHT']):
+        for coll, lightObjects in self.lightCollections.items():
+            if coll == "":
+                continue
+
+            enabledLights = [o for o in lightObjects if getLightPropGroup(o.data, getLightPluginType(o.data)).enabled]
+            if not enabledLights:
                 continue
 
             lsPlugin = self.exportLightSelect(coll.name, LightSelectMode.Full)
             # No need to track light selects as they are only exported for production renders
 
-            for objLight in lightObjects:
-                pluginType = getLightPluginType(objLight.data)
-                if getLightPropGroup(objLight.data, pluginType).enabled:
-                    linkLightToRenderChannel(self, objLight, 'channels_full', lsPlugin)
-                    lightMixMapping.addLight(coll.name, objLight.name)
+            for objLight in enabledLights:
+                linkLightToRenderChannel(self, objLight, 'channels_full', lsPlugin)
+                lightMixMapping.addLight(coll.name, objLight.name)
 
 
     def _exportIndividualLightInLightMix(self, objLight: bpy.types.Object, lightPlugin: PluginDesc):
@@ -710,7 +837,7 @@ class LightExporter(ExporterBase):
         if not (self.production or self.iprVFB) or not self.fullExport:
             return
 
-        if not (lightMix := self._getLightMix()):
+        if not (lightMix := self._getLightMix()) or (objLight.original in self.noLightMixObjects):
             return
 
         isFreeLight = (lightMix.mode == 'grouped') and (objLight in self.lightCollections[""])

@@ -2,14 +2,21 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+from mathutils import Color
+
 from vray_blender.exporting import node_export as commonNodesExport
 from vray_blender.exporting.tools import getInputSocketByName, getVRayBaseSockType
-from vray_blender.lib.defs import *
+from vray_blender.lib.defs import AttrPlugin, NodeContext, PluginDesc
 from vray_blender.lib.names import Names
-from mathutils import Color
 
 # "No water level" sentinel.
 WATER_LEVEL_OFF = -1e30
+
+def edgeLengthOf(propGroup):
+    """ The 'edge_length' to export from a GeomDisplacedMesh/GeomStaticSmoothedMesh property group.
+        It is in pixels when view dependent and in scene units otherwise, which need very
+        different values, so each one has its own property. """
+    return propGroup.edge_length if propGroup.view_dep else propGroup.edge_length_world
 
 def exportVRayNodeDisplacement(nodeCtx: NodeContext, subdivPropGroup):
     node = nodeCtx.node
@@ -20,6 +27,7 @@ def exportVRayNodeDisplacement(nodeCtx: NodeContext, subdivPropGroup):
     pluginDesc = PluginDesc(pluginName, pluginType)
 
     commonNodesExport.exportNodeTree(nodeCtx, pluginDesc)
+    pluginDesc.setAttribute("edge_length", edgeLengthOf(node.GeomDisplacedMesh))
 
     texSock = getInputSocketByName(node, "Displacement Texture")
     assert texSock
@@ -65,7 +73,8 @@ def exportVRayNodeDisplacement(nodeCtx: NodeContext, subdivPropGroup):
         pluginDesc.setAttribute("displacement_tex_float", AttrPlugin() if useTexColor else texVal)
 
         if subdivPropGroup:
-            for subdivAttr in ("edge_length", "view_dep", "max_subdivs", "use_globals", "static_subdiv", "preserve_map_borders", "preserve_geometry_borders", "classic_catmark"):
+            pluginDesc.setAttribute("edge_length", edgeLengthOf(subdivPropGroup))
+            for subdivAttr in ("view_dep", "max_subdivs", "use_globals", "static_subdiv", "preserve_map_borders", "preserve_geometry_borders", "classic_catmark"):
                 pluginDesc.setAttribute(subdivAttr, getattr(subdivPropGroup, subdivAttr))
 
     return commonNodesExport.exportPluginWithStats(nodeCtx, pluginDesc)

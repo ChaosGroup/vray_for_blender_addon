@@ -7,6 +7,20 @@
             "default": 128
         },
         {
+            "attr": "edgeLengthWorld",
+            "default": 0.04,
+            "desc": "Maximum edge length of the displaced sub-triangles in scene units, used when 'View dependent' is off",
+            "type": "FLOAT",
+            "options": {
+                "derived": true
+            },
+            "ui": {
+                "display_name": "Edge length",
+                "min": 0.0,
+                "quantityType": "distance"
+            }
+        },
+        {
             "attr" : "external_min_hair_width",
             "default" : 0.0,
             "desc": "This is a property of SettingsHair which needs to show in the same UI section as the displacement settings",
@@ -27,7 +41,12 @@
                 "label": "Geometry",
                 "attrs": [
                     {
-                        "name": "edgeLength"
+                        "name": "edgeLength",
+                        "visible": { "cond": "::viewDependent=1" }
+                    },
+                    {
+                        "name": "edgeLengthWorld",
+                        "visible": { "cond": "::viewDependent=0" }
                     },
                     {
                         "name": "maxSubdivs"

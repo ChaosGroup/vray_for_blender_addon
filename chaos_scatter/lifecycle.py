@@ -443,3 +443,26 @@ def cleanupOrphans():
 
     from chaos_scatter import curves
     curves.cleanupOrphanCurveNodes(liveNamespaces)
+
+
+def removeUnusedSharedData():
+    """ Remove the data all scatter carriers share once no carrier is left in the file: the root
+        collection, the node groups, the proxy base mesh and the curve tree. Used when an import
+        that created the first scatter is cancelled. All of it is created again on demand.
+    """
+    if utils.allScatterObjects():
+        return
+
+    root = bpy.data.collections.get(ROOT_COLLECTION_NAME)
+    if (root is not None) and not root.children and not root.objects:
+        bpy.data.collections.remove(root)
+    for name in (nodegroup.NODE_GROUP_NAME, nodegroup.MESH_NODE_GROUP_NAME,
+                 nodegroup.PROXY_GROUP_NAME):
+        # The groups keep a fake user (nodegroup.py), which is no use of them.
+        if ((ng := bpy.data.node_groups.get(name)) is not None) and ng.users <= int(ng.use_fake_user):
+            bpy.data.node_groups.remove(ng)
+    if ((mesh := bpy.data.meshes.get(_PROXY_BASE_MESH)) is not None) and mesh.users == 0:
+        bpy.data.meshes.remove(mesh)
+
+    from chaos_scatter import curves
+    curves.removeEmptyCurveTree()

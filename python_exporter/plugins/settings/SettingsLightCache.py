@@ -5,7 +5,6 @@
 import bpy
 
 from vray_blender.lib.defs import ExporterContext
-from vray_blender import debug
 from vray_blender.lib import export_utils, path_utils
 from vray_blender.lib import plugin_utils
 
@@ -20,8 +19,9 @@ def exportCustom(ctx: ExporterContext, pluginDesc):
         pluginDesc.setAttribute('num_passes', bpy.context.scene.render.threads)
 
     if getattr(propGroup, 'auto_save'):
+        # The directory is created here, so it needs the absolute path even when the scene is
+        # exported with relative paths.
         autosaveFile = getattr(propGroup, "auto_save_file")
-        autosaveFile = path_utils.formatResourcePath(autosaveFile, allowRelative = ctx.allowRelativePaths)
-        path_utils.createDirectoryFromFilepath(autosaveFile)
+        path_utils.createDirectoryFromFilepath(path_utils.formatResourcePath(autosaveFile, allowRelative=False))
 
     return export_utils.exportPluginCommon(ctx, pluginDesc)

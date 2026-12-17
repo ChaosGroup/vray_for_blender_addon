@@ -4,7 +4,6 @@
 
 
 import bpy
-import math
 
 import vray_blender.nodes.curves_node as cn
 from vray_blender.exporting import node_export as commonNodesExport

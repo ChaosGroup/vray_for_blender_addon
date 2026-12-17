@@ -21,6 +21,7 @@ from vray_blender.bin import VRayBlenderLib as vray
 from vray_blender.lib.mixin import VRayOperatorBase
 from vray_blender.lib.sys_utils import activeRendererExists
 from vray_blender.nodes.utils import DisableAutoConnect
+from vray_blender.ui.vray_status import isServiceRunning
 from vray_blender.vray_tools.vrscene_import import (importEvents, formatImportError,
                                                     STATUS_OK, STATUS_CANCELLED)
 
@@ -229,6 +230,10 @@ class VRAY_OT_import_vrscene(VRayOperatorBase, ImportHelper):
             # Reference the file as a single V-Ray Scene object rendered at render time;
             # no server round-trip / scene assembly needed.
             return self._importAsVRaySceneObject(context)
+
+        # The server relaunches by itself a few seconds after it exits.
+        if not isServiceRunning("The V-Ray server"):
+            return {'CANCELLED'}
 
         self._importId = vray.importVrsceneStart(self.filepath, readKeyframes=self.import_animation)
         self._applyGen = None

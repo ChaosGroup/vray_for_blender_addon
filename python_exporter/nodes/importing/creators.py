@@ -9,9 +9,9 @@ import os
 import bpy
 
 from vray_blender.plugins.BRDF import BRDFScanned
-from vray_blender.plugins.BRDF.BRDFLayered import getLayerSocketNames
+from vray_blender.plugins.BRDF.BRDFLayered import getLayerSocketNames, addBlendAmountInput
 from vray_blender.plugins.texture.TexBerconGrad import toGradRampInterpolation
-from vray_blender.lib import attribute_utils, image_utils
+from vray_blender.lib import attribute_utils, blender_utils, image_utils
 from vray_blender.nodes.curves_node import getCurvesNode, storeCurvesData
 from vray_blender.nodes import utils as NodeUtils
 from vray_blender.nodes.sockets import addInput, getHiddenInput, moveExtendSocketToBottom
@@ -90,9 +90,9 @@ def _createNodeBRDFLayered(importContext: ImportContext, pluginDesc):
             if brdfSockName not in brdfLayeredNode.inputs:
                 addInput(brdfLayeredNode, 'VRaySocketBRDF',   brdfSockName)
             if weightSockName not in brdfLayeredNode.inputs:
-                addInput(brdfLayeredNode, 'VRaySocketColor',  weightSockName).setValue((1.0, 1.0, 1.0))
+                addBlendAmountInput(brdfLayeredNode, weightSockName).setValue((1.0, 1.0, 1.0))
             if opacitySockName not in brdfLayeredNode.inputs:
-                addInput(brdfLayeredNode, 'VRaySocketWeight', opacitySockName).setValue(1.0)
+                addInput(brdfLayeredNode, 'VRaySocketWeight', opacitySockName)
 
             brdfSocket   = brdfLayeredNode.inputs[brdfSockName]
             weightSocket = brdfLayeredNode.inputs[weightSockName]
@@ -768,10 +768,11 @@ def _createNodeTexMulti(importContext: ImportContext, pluginDesc: dict):
     attrs = pluginDesc['Attributes']
     textures = attrs.get('textures_list') or []
     ids = attrs.get('ids_list')
+    weights = attrs.get('random_weights')
 
     node = NodeUtils.createNode(importContext.nodeTree, 'VRayNodeTexMulti', pluginDesc['Name'])
     _fillNodeProperties(importContext, node, pluginDesc, 'TexMulti',
-                        skippedAttrs={'textures_list', 'ids_list', 'random_mode'})
+                        skippedAttrs={'textures_list', 'ids_list', 'random_weights', 'random_mode'})
 
     # random_mode is a bitmask that the addon exposes as the derived random_mode_* bools
     # (see plugins/texture/TexMulti.py _getRandomMode); decompose it back into those flags.
@@ -795,11 +796,17 @@ def _createNodeTexMulti(importContext: ImportContext, pluginDesc: dict):
             texSockets = [s for s in node.inputs if s.bl_idname == 'VRaySocketTexMulti']
         moveExtendSocketToBottom(node)
 
+        # Only the weight ratios matter, so scale them to a largest weight of 100. C4D writes them as
+        # fractions (100% = 1.0), which would all round to 0 or 1. Missing weights are 100 in V-Ray.
+        weights = [float(weights[i]) if weights and i < len(weights) else 100.0 for i in range(len(textures))]
+        weightScale = 100.0 / max(weights) if max(weights) > 0.0 else 1.0
+
         for i, tex in enumerate(textures):
             sock = texSockets[i]
             sock.use = True
             if ids and i < len(ids):
                 sock.id = int(ids[i])
+            sock.random_weight = round(weights[i] * weightScale)
             _linkOrAssignSocket(importContext, sock, tex)
 
     # The exporter emits every socket with 'use' set, linked or not.
@@ -1087,15 +1094,23 @@ def _createNodeTexVertexColorDirect(importContext: ImportContext, pluginDesc: di
     node = NodeUtils.createNode(importContext.nodeTree, 'VRayNodeTexUserColor', pluginDesc['Name'])
     _fillNodeProperties(importContext, node,
                         {**pluginDesc, 'ID': 'TexUserColor', 'Attributes': userAttrs}, 'TexUserColor')
-    # Addon-only selector: 1 = Color Attribute, so the UI does a prop_search over colour attributes.
-    node.TexUserColor.mode = '1'
     return node
 
 
+def _isRawHairInfo(attrs: dict):
+    """ Whether TexMaxHairInfo returns the hair value itself: color_a black, color_b white, bias 0.5. """
+    def isGray(value, level):
+        return isinstance(value, (list, tuple)) and all(abs(c - level) < 1e-6 for c in value[:3])
+
+    bias = attrs.get('bias', 0.5)
+    return isGray(attrs.get('color_a', (0.0, 0.0, 0.0)), 0.0) and isGray(attrs.get('color_b', (1.0, 1.0, 1.0)), 1.0) \
+        and not isinstance(bias, str) and abs(bias - 0.5) < 1e-6
+
+
 def _createNodeTexMaxHairInfo(importContext: ImportContext, pluginDesc: dict):
-    """ TexMaxHairInfo returns one hair property chosen by its 'output'; TexHairSampler
-        exposes each as its own output socket. Modes with no counterpart (hair opacity, plus
-        the transparency and incandescence that TexHairSampler excludes) keep the source
+    """ TexMaxHairInfo returns one hair property chosen by its 'output', blended from color_a to color_b;
+        TexHairSampler exposes each property as its own output socket. Modes with no counterpart (hair opacity, plus
+        the transparency and incandescence that TexHairSampler excludes) and non-default blends keep the source
         plugin's own node so they still render. """
     attrs = pluginDesc['Attributes']
 
@@ -1105,9 +1120,12 @@ def _createNodeTexMaxHairInfo(importContext: ImportContext, pluginDesc: dict):
                            f"importing it as a Max Hair Info node instead.")
         return _createTypedNode(importContext, pluginDesc)
 
+    # Output 2 (hair color) is not blended.
+    if str(attrs.get('output', 0)) != '2' and not _isRawHairInfo(attrs):
+        return _createTypedNode(importContext, pluginDesc)
+
     node = NodeUtils.createNode(importContext.nodeTree, 'VRayNodeTexHairSampler', pluginDesc['Name'])
-    # max_distance is the only input the two share. seed_offset/color_a/color_b/bias drive the
-    # Max map's own random-colour blend, which TexHairSampler has no equivalent for.
+    # max_distance is the only input the two share.
     hairAttrs = {}
     if (maxDistance := attrs.get('max_distance')) is not None:
         hairAttrs['hair_max_distance'] = maxDistance
@@ -1117,11 +1135,87 @@ def _createNodeTexMaxHairInfo(importContext: ImportContext, pluginDesc: dict):
     return node
 
 
+# V-Ray's own defaults for the PhxShaderOceanTex attributes _createNodePhxShaderOceanTex reads.
+_OCEAN_VRAY_DEFAULTS = {'usewind': True, 'wind': 3.0, 'auto_meter_scale': False, 'meter_scale': 1.0,
+                        'vector': True, 'rgbmult': 1.0, 'rgboffset': 0.0, 'scaletex': (1.0, 1.0, 1.0, 1.0)}
+
+
+def _createNodePhxShaderOceanTex(importContext: ImportContext, pluginDesc: dict):
+    """ The source 'wind' is in its own units per second, and with wind on the output is in its own
+        units, both through meter_scale. The node takes the wind in m/s and exports meter_scale from
+        the Blender scene, so convert the wind to m/s and scale the output back to what the source
+        produced. The displacement amount the output usually feeds is a distance the import already
+        converts, so scaling the output too would apply the unit change twice. """
+    attrs = dict(pluginDesc['Attributes'])
+    conversions = {}
+
+    def value(attrName):
+        return attrs.get(attrName, _OCEAN_VRAY_DEFAULTS[attrName])
+
+    def convertAttr(attrName, convert):
+        attrs[attrName] = convert(value(attrName))
+        conversions[attrName] = convert
+
+    def scale(attrName, factor):
+        convertAttr(attrName, lambda v: v * factor)
+
+    metersPerUnit = blender_utils.getSceneMetersPerUnit(bpy.context)
+    sourceMeters = importContext.vertexScale * metersPerUnit    # SettingsUnitsInfo.meters_scale
+    windMeters = sourceMeters if value('auto_meter_scale') else value('meter_scale')
+    scale('wind', windMeters)
+
+    # Without wind the output follows the mapping, which vray4c4d and the node both scale to the scene.
+    toSource = metersPerUnit / (windMeters if value('usewind') else sourceMeters)
+    if toSource != 1.0:
+        if not value('vector'):
+            scale('rgbmult', toSource)
+        elif isPluginLink(value('scaletex')):
+            debug.printWarning(f"'{pluginDesc['Name']}' (PhxShaderOceanTex) has a texture in Displacement Scale; "
+                               f"its waves are not converted from the source units and will be "
+                               f"{1.0 / toSource:g} times as tall.")
+        else:
+            # In vector mode rgbmult scales only the height and scaletex all three components.
+            # rgboffset is added before scaletex applies, so it takes the inverse.
+            convertAttr('scaletex', lambda v: (v[0] * toSource, v[1] * toSource, v[2] * toSource, *v[3:]))
+            scale('rgboffset', 1.0 / toSource)
+
+    animTargets = importContext.animTargets
+    firstTarget = len(animTargets.targets) if animTargets is not None else 0
+
+    node = NodeUtils.createNode(importContext.nodeTree, 'VRayNodePhxShaderOceanTex', pluginDesc['Name'])
+    _fillNodeProperties(importContext, node, {**pluginDesc, 'Attributes': attrs}, 'PhxShaderOceanTex')
+
+    if animTargets is not None:
+        animTargets.convertRecordedKeys(firstTarget, pluginDesc['Name'], conversions)
+    return node
+
+
+def _createNodeTexSky(importContext: ImportContext, pluginDesc: dict):
+    """ Without a sun, TexSky takes the sun direction from 'transform', which has no socket and so
+        is not imported by the generic path. Store it on the property (column-major). """
+    node = _createTypedNode(importContext, pluginDesc)
+    attrs = pluginDesc['Attributes']
+    if (tm := attrs.get('transform')) is not None and not attrs.get('sun'):
+        m = tm if isinstance(tm, Matrix) else attribute_utils.attrValueToMatrix(tm, applyScale=False)
+        node.TexSky.transform = [m[r][c] for c in range(4) for r in range(4)]
+    return node
+
+
+def _createNodeTexTemperature(importContext: ImportContext, pluginDesc: dict):
+    """ The node exports 'color_mode' from the derived color_mode_enum, so set that too. """
+    node = _createTypedNode(importContext, pluginDesc)
+    if (colorMode := pluginDesc['Attributes'].get('color_mode')) is not None:
+        node.TexTemperature.color_mode_enum = str(int(colorMode))
+    return node
+
+
 # Per-plugin node creators dispatched from engine.createNode. Plugin types not listed
 # here import through the default path (engine._createTypedNode).
 NODE_CREATORS = {
     'TexAColorChannel':         _createNodeTexAColorChannel,
     'TexMaxHairInfo':           _createNodeTexMaxHairInfo,
+    'TexTemperature':           _createNodeTexTemperature,
+    'TexSky':                   _createNodeTexSky,
     'TexVertexColorDirect':     _createNodeTexVertexColorDirect,
     'BRDFLayered':              _createNodeBRDFLayered,
     'BRDFScanned':              _createNodeBRDFScanned,
@@ -1150,4 +1244,5 @@ NODE_CREATORS = {
     'MtlDisplacement':          _createNodeMtlDisplacement,
     'BRDFToonMtl':              _createNodeBRDFToonMtl,
     'VolumeVRayToon':           _createNodeVolumeVRayToon,
+    'PhxShaderOceanTex':        _createNodePhxShaderOceanTex,
 }

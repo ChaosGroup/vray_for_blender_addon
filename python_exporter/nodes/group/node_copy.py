@@ -226,6 +226,35 @@ def _copyFCurvesByBasepath(srcCurves, dstCurves, pathPairs):
         newFc.update()
 
 
+def moveAnimationToNode(srcId: bpy.types.ID, node: bpy.types.Node):
+    """ Move the F-curves and drivers of the 'vray.<plugin>' property group of srcId onto the node. """
+    if not (anim := srcId.animation_data):
+        return
+
+    ntree = node.id_data
+    pluginType = node.vray_plugin
+    # Keep the socket paths before the property group path.
+    pathPairs = [(f'vray.{pluginType}.{s.vray_attr}', f'{s.path_from_id()}.value')
+                 for s in node.inputs if getattr(s, 'vray_attr', '')]
+    pathPairs.append((f'vray.{pluginType}', f'{node.path_from_id()}.{pluginType}'))
+
+    srcFCurves = blender_utils.getFCurves(srcId)
+    if fcurves := [fc for fc, _ in _matchFCurvesByBasepath(srcFCurves, pathPairs)]:
+        treeAnim = ntree.animation_data_create()
+        if treeAnim.action is None:
+            treeAnim.action = bpy.data.actions.new(f"{ntree.name}Action")
+        _copyFCurvesByBasepath(fcurves, blender_utils.getFCurves(ntree, ensure=True), pathPairs)
+
+        # Other users of a shared action still need its F-curves.
+        if anim.action.users == 1:
+            for fc in fcurves:
+                srcFCurves.remove(fc)
+
+    for fc, dataPath in list(_matchFCurvesByBasepath(anim.drivers, pathPairs)):
+        ntree.animation_data_create().drivers.from_existing(src_driver=fc).data_path = dataPath
+        anim.drivers.remove(fc)
+
+
 def _copyNodeAttrs(srcNode, dstNode):
     for attr in _NODE_BASE_ATTRS:
         try:

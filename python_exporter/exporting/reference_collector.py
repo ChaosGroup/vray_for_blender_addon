@@ -17,7 +17,7 @@ import re
 from itertools import chain
 
 from vray_blender.exporting.plugin_tracker import getObjTrackId
-from vray_blender.lib.defs import ExporterContext
+from vray_blender.lib.defs import ExporterContext, PREDEFINED_USER_ATTRS, USER_ATTR_OBJECT_COLOR, USER_ATTR_OBJECT_ALPHA
 from vray_blender.nodes import utils as NodesUtils
 from vray_blender.nodes.tools import iterVRayNodeTrees
 from vray_blender.plugins import getPluginModule
@@ -31,9 +31,10 @@ _SELECTOR_NODE_TYPES = ('VRayNodeSelectObject', 'VRayNodeMultiSelect', 'VRayNode
 # 'user_attributes' params define attributes rather than reference them, so they are excluded.
 _USER_ATTR_PARAMS = ('user_attribute', 'random_user_attribute', 'random_user_attr_name')
 
-# V-Ray looks uv_set_name up in map_channels_names, so it can name a UV layer or a color attribute
+# V-Ray looks uv_set_name and map_channel_name (GeomEnmesh, GeomScatter, GeomDisplacedMesh,
+# GeomStaticSmoothedMesh) up in map_channels_names, so they can name a UV layer or a color attribute
 # on the mesh, but never a user attribute - a map channel is per-vertex data, not per-instance.
-_MAP_CHANNEL_PARAMS = ('uv_set_name',)
+_MAP_CHANNEL_PARAMS = ('uv_set_name', 'map_channel_name')
 
 # Plugin params naming an attribute V-Ray resolves at render time.
 _ATTR_NAME_PARAMS = _USER_ATTR_PARAMS + _MAP_CHANNEL_PARAMS
@@ -134,6 +135,10 @@ def _collectFromNodeTree(ntree, names: dict, pluginsPerOwnerType: dict):
         for param in _CYCLES_UV_PARAMS:
             if name := getattr(node, param, None):
                 names['all'].add(name)
+
+        if node.bl_idname == 'ShaderNodeObjectInfo':
+            # cycles_export reads the Color and Alpha outputs from predefined user attributes.
+            _addUserAttr(names, USER_ATTR_OBJECT_COLOR, USER_ATTR_OBJECT_ALPHA)
 
 
 def _collectFromObject(obj, names: dict, pluginsPerOwnerType: dict):
@@ -236,6 +241,12 @@ def syncReferencedAttrNames(ctx: ExporterContext):
     if newNames := names['all'] - previous['all']:
         _tagOwnersOfAttrs(ctx, newNames)
 
+    if PREDEFINED_USER_ATTRS & names['userAttrs']:
+        # An Object.color edit only tags the object's shading, which does not re-export its Node.
+        for update in ctx.dg.updates:
+            if update.is_updated_shading and isinstance(update.id, bpy.types.Object):
+                ctx.dgUpdates['transform'].add(update.id.original.session_uid)
+
 
 def _tagOwnersOfAttrs(ctx: ExporterContext, newNames: set):
     """ Mark as geometry-updated everything that would now export one of these attributes. """
@@ -257,6 +268,12 @@ def _tagOwnersOfAttrs(ctx: ExporterContext, newNames: set):
     # Rebuild every instancer - which one has an instance-domain attribute is not knowable cheaply.
     geometryUpdates.update(ctx.activeInstancers)
     allUpdates.update(ctx.activeInstancers)
+
+    if newNames & PREDEFINED_USER_ATTRS:
+        # Every object can export a predefined attribute. A transform update re-exports its Node only.
+        trackIds = {getObjTrackId(obj) for obj in chain(ctx.dg.objects, ctx.allObjects)}
+        ctx.dgUpdates['transform'].update(trackIds)
+        allUpdates.update(trackIds)
 
 
 # TEMPLATE attribute names per plugin type. The schema is fixed for the session.
@@ -318,11 +335,11 @@ def _templatePluginTypes():
     return _pluginsWithTemplates
 
 
-def _collectDataHostReferences(ctx: ExporterContext, vrayData):
+def _collectDataHostReferences(ctx: ExporterContext, vrayData) -> bool:
     """ Register objects referenced by object-selector property groups hosted on a datablock's V-Ray
         data (obj.vray / obj.data.vray / scene.vray / world.vray) rather than on a node. """
     if vrayData is None:
-        return
+        return False
 
     hostKey = vrayData.bl_rna.identifier
     hostPlugins = _hostTemplatePluginsCache.get(hostKey)
@@ -330,9 +347,12 @@ def _collectDataHostReferences(ctx: ExporterContext, vrayData):
         hostPlugins = [p for p in _templatePluginTypes() if hasattr(vrayData, p)]
         _hostTemplatePluginsCache[hostKey] = hostPlugins
 
+    found = False
     for pluginType in hostPlugins:
         for obj in _objectsReferencedByPropGroup(getattr(vrayData, pluginType), pluginType):
             ctx.registerReferencedObject(obj)
+            found = True
+    return found
 
 
 def _canReuseCollectedReferences(ctx: ExporterContext) -> bool:
@@ -392,10 +412,23 @@ def collectReferencedObjects(ctx: ExporterContext):
                     ctx.registerReferencedObject(obj)
 
     # References hosted on datablock V-Ray data rather than nodes (e.g. a splat's clip object).
+    # Interactive updates re-read only the last scan's reference holders and the updated objects
+    hostIds = ctx.persistedState.referenceHostIds
+    rescan = (not ctx.interactive) or ctx.fullExport or ctx.allObjectsChanged or (hostIds is None)
+    updatedIds = set() if rescan else ctx.dgUpdates['all']
+    checkData = (not rescan) and bool(updatedIds - {o.session_uid for o in ctx.dgUpdatedObjects})
+    newHostIds = set()
     for obj in context.scene.objects:
-        _collectDataHostReferences(ctx, getattr(obj, 'vray', None))
+        trackId = obj.session_uid
+        dataUpdated = checkData and (obj.data is not None) and (obj.data.session_uid in updatedIds)
+        if not (rescan or (trackId in hostIds) or (trackId in updatedIds) or dataUpdated):
+            continue
+        found = _collectDataHostReferences(ctx, getattr(obj, 'vray', None))
         if obj.data is not None:
-            _collectDataHostReferences(ctx, getattr(obj.data, 'vray', None))
+            found = _collectDataHostReferences(ctx, getattr(obj.data, 'vray', None)) or found
+        if found:
+            newHostIds.add(trackId)
+    ctx.persistedState.referenceHostIds = newHostIds
     _collectDataHostReferences(ctx, getattr(context.scene, 'vray', None))
     if context.scene.world is not None:
         _collectDataHostReferences(ctx, getattr(context.scene.world, 'vray', None))

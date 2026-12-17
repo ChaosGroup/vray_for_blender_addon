@@ -1,0 +1,36 @@
+
+{
+    "Description" : "SettingsGaussianSplats",
+    "ID" : "SettingsGaussianSplats",
+    "Name" : "Settings Gaussian Splats",
+    "Parameters" :
+    [
+
+        {
+            "attr" : "decodeFromSRGB",
+            "default" : false,
+            "desc" : "",
+            "type" : "BOOL",
+            "ui" :
+            {
+                "display_name" : "Decode from sRGB"
+            }
+        },
+
+        {
+            "attr" : "filtering",
+            "default" : 1.0,
+            "desc" : "",
+            "type" : "FLOAT",
+            "ui" :
+            {
+                "display_name" : "Filtering"
+            }
+        }
+    ],
+    "Type" : "SETTINGS",
+    "Widget" :
+    {
+        "widgets" : []
+    }
+}

@@ -1,6 +1,6 @@
 
 {
-    "Desciption" : "SettingsRTEngine",
+    "Description" : "SettingsRTEngine",
     "ID" : "SettingsRTEngine",
     "Name" : "Settings RT Engine",
     "Parameters" : 
@@ -85,28 +85,6 @@
         },
         
         {
-            "attr" : "low_gpu_thread_priority",
-            "default" : false,
-            "desc" : "When true, V-Ray GPU tries to utilize the GPUs with attached displays less. If this is true, it works best with gpu_samples_per_pixel=1 and gpu_bundle_size=64 (or less)",
-            "type" : "BOOL",
-            "ui" : 
-            {
-                "display_name" : "Low GPU thread priority"
-            }
-        },
-        
-        {
-            "attr" : "coherent_tracing",
-            "default" : false,
-            "desc" : "true to enable coherent tracing of gi/reflections/refractions etc",
-            "type" : "BOOL",
-            "ui" : 
-            {
-                "display_name" : "Coherent tracing"
-            }
-        },
-        
-        {
             "attr" : "stereo_mode",
             "default" : false,
             "desc" : "Non-zero to enable side-by-side stereo rendering",
@@ -146,19 +124,6 @@
         },
         
         {
-            "attr" : "opencl_texsize",
-            "default" : 512,
-            "desc" : "GPU maximum texture size if the value of opencl_resizeTextures allows resizing. Bigger textures are scaled to fit this size",
-            "type" : "INT",
-            "ui" : 
-            {
-                "display_name" : "GPU Texture Size",
-                "max" : 8192,
-                "min" : 64
-            }
-        },
-        
-        {
             "attr" : "opencl_resizeTextures",
             "default" : "0",
             "desc" : "Texture transfer mode for the GPU. Note that on-demand mipmapping is available only in non-interactive mode. Note that 'Hardware textures' is currently available on MacOS only",
@@ -174,23 +139,6 @@
             "ui" : 
             {
                 "display_name" : "GPU Resize textures"
-            }
-        },
-        
-        {
-            "attr" : "opencl_textureFormat",
-            "default" : "1",
-            "desc" : "Format for the textures on the GPU (0 - 32-bit float per channel; 1 - 16-bit half float per channel; 2 - 8-bit per channel)",
-            "items" : 
-            [
-                [ "0", "32-bit float per channel", "32-bit float per channel" ],
-                [ "1", "16-bit half float per channel", "16-bit half float per channel" ],
-                [ "2", "8-bit per channel", "8-bit per channel" ]
-            ],
-            "type" : "ENUM",
-            "ui" : 
-            {
-                "display_name" : "GPU Texture Format"
             }
         },
         
@@ -338,6 +286,110 @@
             "ui" : 
             {
                 "display_name" : "Out of core textures threshold",
+                "max" : 10000,
+                "min" : 0
+            }
+        },
+        
+        {
+            "attr" : "gpu_enable_kernel_w",
+            "default" : "0",
+            "desc" : "1 to enable kernel wavefront mode, 0 to disable",
+            "items" : 
+            [
+                [ "0", "Disabled", "Disabled" ],
+                [ "1", "Enabled", "Enabled" ]
+            ],
+            "type" : "ENUM",
+            "ui" : 
+            {
+                "display_name" : "GPU Enable Kernel Wavefront"
+            }
+        },
+        
+        {
+            "attr" : "gpu_enable_quick_caustics",
+            "default" : "0",
+            "desc" : "1 to enable quick caustics beam tree transfer, 0 to disable",
+            "items" : 
+            [
+                [ "0", "Disabled", "Disabled" ],
+                [ "1", "Enabled", "Enabled" ]
+            ],
+            "type" : "ENUM",
+            "ui" : 
+            {
+                "display_name" : "GPU Enable Quick Caustics"
+            }
+        },
+        
+        {
+            "attr" : "gpu_enable_compact_sampling",
+            "default" : "0",
+            "desc" : "1 to enable compact sampling, 0 to disable",
+            "items" : 
+            [
+                [ "0", "Disabled", "Disabled" ],
+                [ "1", "Enabled", "Enabled" ]
+            ],
+            "type" : "ENUM",
+            "ui" : 
+            {
+                "display_name" : "GPU Enable Compact Sampling"
+            }
+        },
+        
+        {
+            "attr" : "gpu_enable_new_bitmap_loading",
+            "default" : "1",
+            "desc" : "1 to enable the new bitmap loading code path, 0 to use the legacy path",
+            "items" : 
+            [
+                [ "0", "Disabled", "Disabled" ],
+                [ "1", "Enabled", "Enabled" ]
+            ],
+            "type" : "ENUM",
+            "ui" : 
+            {
+                "display_name" : "GPU Enable New Bitmap Loading"
+            }
+        },
+        
+        {
+            "attr" : "gpu_enable_vrtc_caching",
+            "default" : "0",
+            "desc" : "1 to enable VRTC texture compression caching, 0 to disable",
+            "items" : 
+            [
+                [ "0", "Disabled", "Disabled" ],
+                [ "1", "Enabled", "Enabled" ]
+            ],
+            "type" : "ENUM",
+            "ui" : 
+            {
+                "display_name" : "GPU Enable VRTC Caching"
+            }
+        },
+        
+        {
+            "attr" : "gpu_vrtc_cache_path",
+            "default" : "",
+            "desc" : "Path to the VRTC texture compression cache directory; empty means use default",
+            "type" : "STRING",
+            "ui" : 
+            {
+                "display_name" : "GPU VRTC Cache Path"
+            }
+        },
+        
+        {
+            "attr" : "gpu_vrtc_cache_limit_gb",
+            "default" : 100,
+            "desc" : "Maximum size of the VRTC texture compression cache in GB (0 = unlimited)",
+            "type" : "INT",
+            "ui" : 
+            {
+                "display_name" : "GPU VRTC Cache Limit GB",
                 "max" : 10000,
                 "min" : 0
             }

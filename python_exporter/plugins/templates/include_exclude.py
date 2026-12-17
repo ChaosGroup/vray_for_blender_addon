@@ -12,7 +12,6 @@ from vray_blender.exporting.tools import getInputSocketByAttr
 from vray_blender.nodes.utils import getNodeOfPropGroup, selectedObjectTagUpdate
 from vray_blender.plugins import getPluginAttr, getPluginModule
 from vray_blender.plugins.templates import multi_select
-from vray_blender.plugins.templates.common import VRayObjectSelector
 
 
 class TemplateIncludeExclude(multi_select.TemplateMultiObjectSelect):
@@ -26,7 +25,8 @@ class TemplateIncludeExclude(multi_select.TemplateMultiObjectSelect):
            filter_function (optional): the name of the filter function for the object search field
            bound_property: the name of the property to receive the resulting list of objects
            mode_bound_property: the name of the property to receive the includeion mode flag
-    """     
+           empty_include_as_exclude (optional): export an empty include list as an exclude list
+    """
 
     inclusionMode: bpy.props.EnumProperty(
         items = [
@@ -103,12 +103,15 @@ class TemplateIncludeExclude(multi_select.TemplateMultiObjectSelect):
         
     def exportToPluginDesc(self, exporterCtx: ExporterContext,  pluginDesc: PluginDesc):
         if super().exportToPluginDesc(exporterCtx, pluginDesc):
-            pluginDesc.setAttribute(self.getTemplateAttr('mode_bound_property'), self.getInclude())
+            include = self.getInclude()
+            if include and self.getTemplateAttr('empty_include_as_exclude', False) and not pluginDesc.getAttribute(self.getTemplateAttr('bound_property')):
+                include = False
+            pluginDesc.setAttribute(self.getTemplateAttr('mode_bound_property'), include)
             return True
         return False
 
     def copy(self, dest: TemplateIncludeExclude):
-        VRayObjectSelector(self).copy(dest)
+        super().copy(dest)
         dest.activeItem = self.activeItem
         dest.inclusionMode = self.inclusionMode
 

@@ -28,6 +28,14 @@ class VRayRendererIprVfb(VRayRendererIprBase):
     # The resolution from the scene render settings from the last export. Used to detect if the resolution has changed.
     _lastResolution = None
 
+    # The camera the VFB IPR is locked to, chosen from the VFB camera-selection dropdown.
+    # None means "Viewport" (follow the active 3D viewport). Read during export by view_export.
+    _vfbSelectedCameraName = None
+
+    # The item list last pushed to the VFB dropdown: the camera names followed by a trailing
+    # "Viewport" entry. Used to map a picked index back to a camera name.
+    _cameraSelectionItems = []
+
     # One-shot suppression flag for depsgraph_update_post-driven IPR re-export.
     # Set by VfbEventHandler when applying VFB-originated changes (e.g. render region)
     # that the renderer already knows about, to prevent a redundant round-trip export.
@@ -76,6 +84,48 @@ class VRayRendererIprVfb(VRayRendererIprBase):
     def getActiveRenderer():
         return VRayRendererIprVfb._activeRenderer
 
+    @staticmethod
+    def getSelectedCameraObject():
+        """ Return the camera object the VFB IPR is locked to, or None to follow the viewport. """
+        if name := VRayRendererIprVfb._vfbSelectedCameraName:
+            return bpy.context.scene.objects.get(name)
+        return None
+
+    @staticmethod
+    def pushCameraSelectionItems(force=False):
+        """ Send the scene's camera names plus a trailing "Viewport" entry to the VFB
+            camera-selection dropdown. Sends only when the list changed, unless 'force' is set.
+            The server keeps the list and applies it once the main renderer exists.
+        """
+        cameras = sorted(o.name for o in bpy.context.scene.objects if o.type == 'CAMERA')
+        items = cameras + ["Viewport"]
+
+        if (not force) and (items == VRayRendererIprVfb._cameraSelectionItems):
+            return
+
+        VRayRendererIprVfb._cameraSelectionItems = items
+        vray.setVfbCameraSelectionItems(items)
+
+        # A removed or renamed camera can't stay locked; follow the viewport again.
+        if VRayRendererIprVfb._vfbSelectedCameraName not in cameras:
+            VRayRendererIprVfb._vfbSelectedCameraName = None
+
+    @staticmethod
+    def syncCameraSelectionItems(depsgraph: bpy.types.Depsgraph):
+        """ Refresh the dropdown when 'depsgraph' may have changed the scene's cameras. Only a
+            collection update (an object was added or removed) or a camera that is not in the
+            list (a new name) needs the scene's objects walked again.
+        """
+        if not (depsgraph.id_type_updated('OBJECT') or depsgraph.id_type_updated('COLLECTION')):
+            return
+
+        known = VRayRendererIprVfb._cameraSelectionItems
+        for update in depsgraph.updates:
+            obj = update.id
+            if isinstance(obj, bpy.types.Collection) or (isinstance(obj, bpy.types.Object) and obj.type == 'CAMERA' and obj.name not in known):
+                VRayRendererIprVfb.pushCameraSelectionItems()
+                return
+
 
     @staticmethod
     def reset():
@@ -98,6 +148,9 @@ class VRayRendererIprVfb(VRayRendererIprBase):
 
                 blender_utils.delEvent(bpy.app.handlers.depsgraph_update_post, VRayRendererIprVfb._exportOnIprUpdatePost)
                 blender_utils.delEvent(bpy.app.handlers.frame_change_post, VRayRendererIprVfb._exportOnIprUpdatePost)
+
+        # The next session starts following the viewport again.
+        VRayRendererIprVfb._vfbSelectedCameraName = None
 
 
     def exportScene(self, depsgraph=None):
@@ -166,6 +219,10 @@ class VRayRendererIprVfb(VRayRendererIprBase):
 
         # Set a static renderer ref that can be accessed from Blender operators
         VRayRendererIprVfb._activeRenderer = self.renderer
+
+        # The connection is live now, so the dropdown items are sure to arrive. Do not reset
+        # _vfbSelectedCameraName here: a session started from a dropdown pick sets it just before.
+        VRayRendererIprVfb.pushCameraSelectionItems(force=True)
 
 
     def _createExporterContext(self, dg: bpy.types.Depsgraph, isFullExport: bool):

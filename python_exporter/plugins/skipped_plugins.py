@@ -192,10 +192,6 @@ SKIPPED_PLUGINS = (
     'TexExtMaterialID',
     'TexExtMapChannels',
 
-    # Not yet implemented
-    'TexVolumeColorSampler',
-    'TexVolumeFloatSampler',
-
     # Not useful
     "TexAColor",
     "TexBifrostVVMix",

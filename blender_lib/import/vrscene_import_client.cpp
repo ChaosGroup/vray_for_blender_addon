@@ -168,7 +168,7 @@ void VrsceneImportClient::finish(const proto::MsgImportOnResult& result) {
 nb::list VrsceneImportClient::getImportedScene(const nb::dict& largeAttrs) {
 
 	// {pluginType: set of attr names to expose as numpy arrays}
-	tsl::robin_map<std::string, std::set<std::string>> largeByType;
+	StringHashMap<std::set<std::string>> largeByType;
 	for (const auto& item : largeAttrs) {
 		auto& attrNames = largeByType[nb::cast<std::string>(item.first)];
 		for (nb::handle attrName : nb::cast<nb::list>(item.second)) {

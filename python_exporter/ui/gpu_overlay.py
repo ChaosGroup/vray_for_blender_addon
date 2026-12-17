@@ -105,7 +105,8 @@ def buildBoxBatch(obj: bpy.types.Object):
 
 def buildTintBatch(obj: bpy.types.Object, depsgraph: bpy.types.Depsgraph, materialIndex: int = None):
     """ Build a TRIS batch of the object's evaluated faces, to be drawn as a tint over the real
-        surface under depthBiasedProjection().
+        surface under depthBiasedProjection(). Its one attribute is a VEC3 'pos', so any shader
+        taking just that can draw it, as the enmesh crop region shader does.
 
     Args:
         materialIndex (int, optional): when set, only the faces of that material slot are included.

@@ -75,6 +75,16 @@
             }
         },
         {
+            "attr": "external_gaussian_splats",
+            "default": 0,
+            "desc": "External from SettingsGaussianSplats",
+            "type": "INT",
+            "options": {
+                "derived": true,
+                "animatable": false
+            }
+        },
+        {
             "attr": "misc_lowThreadPriority",
             "default": "2"
         },
@@ -225,6 +235,10 @@
                     },
                     {
                         "name": "toon_lineWidthMult"
+                    },
+                    {
+                        "name": "external_gaussian_splats",
+                        "custom_draw": "widgetDrawGaussianSplats"
                     }
                 ]
             },

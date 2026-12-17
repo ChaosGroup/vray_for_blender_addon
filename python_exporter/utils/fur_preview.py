@@ -15,6 +15,7 @@ from vray_blender.nodes.utils import getNodeByType, getObjectsFromSelector
 from vray_blender.exporting.tools import getLinkedFromSocket, MESH_OBJECT_TYPES
 from vray_blender.lib.names import Names
 from vray_blender.exporting.plugin_tracker import getObjTrackId
+from vray_blender.lib.engine_utils import VRAY_RENDER_ENGINE, pollEngine
 from collections import defaultdict
 
 
@@ -286,7 +287,7 @@ def drawFurPreview():
     # Ensure that this function is called only in a 3D viewport context.
     assert isinstance(space3d, bpy.types.SpaceView3D), "Space is not a 3D view"
 
-    if bpy.context.engine != 'VRAY_RENDER_RT':
+    if not pollEngine(bpy.context):
         return
 
     if space3d.shading.type != 'SOLID':
@@ -400,7 +401,7 @@ def _syncFurCaches(scene: bpy.types.Scene, depsgraph: bpy.types.Depsgraph, struc
     frameChanged = scene.frame_current != _furFrame
     _furFrame = scene.frame_current
 
-    if scene.render.engine != 'VRAY_RENDER_RT':
+    if scene.render.engine != VRAY_RENDER_ENGINE:
         resetHairRootsBuffers(None)
         return
 

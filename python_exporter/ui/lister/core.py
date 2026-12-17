@@ -50,6 +50,10 @@ class ColumnSpec:
     # Name shown in the column picker when it should differ from the header label -
     # e.g. icon-only columns with an empty header label
     pickerLabel: Optional[str] = None
+    # Predicate (entity, propGroup) -> bool gating whether the CELL is interactive (the header
+    # is unaffected). For a value that only applies while another toggle is on: greyed out,
+    # matching the gate the properties panel puts on the same property.
+    enabled: Optional[Callable[[Any, Any], bool]] = None
 
 
 class ListerCategory:
@@ -63,6 +67,8 @@ class ListerCategory:
     enumIndex: int = -1
     # True if entities are scene objects supporting selection / apply-to-selected
     selectable: bool = True
+    # Copy to Selected also copies nested propgroups (not ID pointers or hidden props)
+    copyNested: bool = False
     # Role in the geometry combine/split toggle: 'split' categories (Proxies, Splats, ...) are
     # hidden when combined view is on; the 'combined' category (Geometry) when it is off.
     # Empty = always shown.
@@ -77,6 +83,14 @@ class ListerCategory:
     ownsHeaderRow: bool = False
     # False for a category with no column table (Materials). Such a category defines no columns.
     hasTable: bool = True
+    # The features.Feature the category is registered under, or None if it is always registered.
+    featureFlag = None
+
+    def isAvailable(self) -> bool:
+        """ Whether this category applies to the session at all. A category backed by an
+            optional addon returns False while that addon is disabled, and its tab is left out
+            of the navbar rather than shown permanently empty. """
+        return True
 
     def enumerate(self, context: bpy.types.Context) -> list:
         """ Return the entities belonging to this category. """
@@ -415,6 +429,8 @@ def isCategoryVisible(category: ListerCategory, combined: bool) -> bool:
     """ Whether a category appears in the navbar for the current combine toggle. """
     if category.id == 'MATERIALS':
         return False  # materials live in their own window, the Material Lister
+    if not category.isAvailable():
+        return False
     if combined and category.geometryRole == 'split':
         return False
     if (not combined) and category.geometryRole == 'combined':
@@ -840,6 +856,8 @@ def _drawGroupTable(layout: bpy.types.UILayout, category: ListerCategory, key: s
             if col is None or (propGroup is None and col.attr is not None):
                 cell.label(text="")  # column absent for this type, or nothing to edit
                 continue
+            if col.enabled is not None:
+                cell.enabled = col.enabled(entity, propGroup)
             if col.draw is not None:
                 col.draw(cell, entity, propGroup)
             elif col.attr is not None:
@@ -1525,7 +1543,7 @@ def drawMaterialListerMain(context, layout):
     # The pane owns its whole region, less the inset either side and the box padding.
     widgetUnit = 20.0 * context.preferences.system.ui_scale
     listWidth = max(context.region.width - (2.0 * _PANEL_INSET_UNITS + _LIST_BOX_PAD_UNITS) * widgetUnit, 1.0)
-    _drawMaterialListInto(layout, *editorMaterialsByCategory(context, category), listWidth)
+    _drawMaterialListInto(layout, *editorMaterialsByCategory(context, category), listWidth=listWidth)
 
 
 def resetRuntimeState():

@@ -18,7 +18,7 @@ from vray_blender.lib.mixin import VRayOperatorBase
 from vray_blender.exporting.tools import getInputSocketByAttr
 from vray_blender.nodes.tools import deselectNodes, isTexturePlaceholder
 from vray_blender.nodes.operators.wrangler.helpers import absLoc
-from vray_blender.nodes.operators.wrangler.poll import isVrayEditor, hasEditTree, hasSelection
+from vray_blender.nodes.operators.wrangler.poll import isVrayEditor, hasTree, hasEditTree, hasSelection
 
 
 ########## Align Selected ##########
@@ -160,7 +160,7 @@ class VRAY_OT_WR_select_hierarchy(VRayOperatorBase):
 
     @classmethod
     def poll(cls, context):
-        return isVrayEditor(context) and hasEditTree(context) and hasSelection(context)
+        return isVrayEditor(context) and hasTree(context) and hasSelection(context)
 
     def execute(self, context):
         nodes = context.space_data.edit_tree.nodes

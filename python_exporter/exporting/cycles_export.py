@@ -2,23 +2,22 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-from vray_blender.bin import VRayBlenderLib as vray
+import bpy, math
+import numpy as np
+from mathutils import Color, Euler, Matrix, Vector
+
 from vray_blender.exporting.mtl_export import MtlExporter
 from vray_blender.exporting.node_export import exportLinkedSocket
 from vray_blender.exporting.node_exporters.uvw_node_export import exportDefaultUVWGenChannel
-from vray_blender.exporting.tools import FarNodeLink, getFarNodeLink, getFirstSocketLink, resolveNodeSocket, _getActiveNearLinks, socketHasActiveNearLinks
+from vray_blender.exporting.tools import FarNodeLink, getFarNodeLink, getSourceLinkThroughReroutes, resolveNodeSocket, socketHasActiveNearLinks
 from vray_blender.lib.attribute_utils import toColor
-from vray_blender.lib.defs import AColor, AttrPlugin, NodeContext, PluginDesc
+from vray_blender.lib.defs import AColor, AttrPlugin, NodeContext, PluginDesc, USER_ATTR_OBJECT_COLOR, USER_ATTR_OBJECT_ALPHA
 from vray_blender.lib.export_utils import wrapAsTexture
 from vray_blender.lib.names import Names
 from vray_blender.lib.plugin_utils import updateValue, createPlugin
 from vray_blender.lib import image_utils
 from vray_blender.lib.blender_utils import getSceneMetersPerUnit
 from vray_blender.nodes.curves_node import fillSplineData
-from mathutils import Color, Euler, Matrix, Vector
-
-import bpy, math
-import numpy as np
 
 # There are a few things to keep in mind when adding support for a new node.
 # 1. Add the node type to the list of supported nodes in attribute_types.py, add
@@ -445,6 +444,8 @@ def exportCyclesNode(nodeCtx: NodeContext, nodeLink: bpy.types.NodeLink):
             return _exportCyclesMappingNode(nodeCtx)
         case "ShaderNodeAttribute":
             return _exportCyclesAttributeNode(nodeCtx, nodeLink)
+        case "ShaderNodeVolumeInfo":
+            return _exportCyclesVolumeInfoNode(nodeCtx, nodeLink)
         case "ShaderNodeVertexColor":
             return _exportCyclesColorAttributeNode(nodeCtx, nodeLink)
         case "ShaderNodeNormal":
@@ -542,14 +543,9 @@ def _exportSSSScatterParams(nodeCtx: NodeContext, mtlDesc: PluginDesc):
 
 def _constantSource(socket):
     """ The RGB / Value node feeding 'socket' through any reroutes, or None if it is textured. """
-    while link := getFirstSocketLink(socket):
-        node = link.from_node
-        if node.bl_idname == 'NodeReroute':
-            socket = node.inputs[0]
-            continue
-        if node.bl_idname in ('ShaderNodeRGB', 'ShaderNodeValue'):
-            return node.outputs[0].default_value
-        return None
+    link = getSourceLinkThroughReroutes(socket)
+    if link and link.from_node.bl_idname in ('ShaderNodeRGB', 'ShaderNodeValue'):
+        return link.from_node.outputs[0].default_value
     return None
 
 
@@ -559,7 +555,7 @@ def _volumeSocketColor(socket, name):
     if (const := _constantSource(socket)) is not None:
         return list(const)[:3]
     if _isSocketConnected(socket):
-        NodeContext.registerError(f"Volume {name}: a textured value is not supported, " "the socket's own value is used")
+        NodeContext.registerError(f"Volume {name}: a textured value is not supported, the socket's own value is used")
     return _getSocketValue(socket, SocketValueType.Color)
 
 
@@ -567,8 +563,50 @@ def _volumeSocketFloat(socket, name):
     if (const := _constantSource(socket)) is not None:
         return float(const)
     if _isSocketConnected(socket):
-        NodeContext.registerError(f"Volume {name}: a textured value is not supported, " "the socket's own value is used")
+        NodeContext.registerError(f"Volume {name}: a textured value is not supported, the socket's own value is used")
     return _getSocketValue(socket, SocketValueType.Float)
+
+
+def _volumeInput(nodeCtx: NodeContext, node, input: str, name: str):
+    """ A volume shader input. With a nodeCtx, the texture linked to it is exported and returned as a plugin. """
+    sock = node.inputs[input]
+    if nodeCtx and (_constantSource(sock) is None) and _isSocketConnected(sock):
+        with nodeCtx.push(node):
+            return _exportCyclesLinkedSocket(nodeCtx, sock)
+    return _volumeSocketColor(sock, name) if sock.type == 'RGBA' else _volumeSocketFloat(sock, name)
+
+
+def _volumeColorOp(nodeCtx: NodeContext, output: str, colorA, multA = 1.0, colorB = None, multB = 1.0):
+    desc = PluginDesc(Names.nextVirtualNode(nodeCtx, "TexAColorOp"), "TexAColorOp")
+    desc.setAttribute("color_a", _volumeColor(colorA))
+    desc.setAttribute("mult_a", multA)
+    if colorB is not None:
+        desc.setAttribute("color_b", _volumeColor(colorB))
+        desc.setAttribute("mult_b", multB)
+    tex = _exportCyclesPluginWithStats(nodeCtx, desc)
+    tex.output = output
+    return tex
+
+
+def _volumeScaled(nodeCtx: NodeContext, color, mult):
+    """ color * mult, where both may be textures. A constant result stays a list. """
+    if not isinstance(mult, AttrPlugin):
+        if not isinstance(color, AttrPlugin):
+            return [c * mult for c in color]
+        if mult == 1.0:
+            return color
+    return _volumeColorOp(nodeCtx, "result_a", color, mult)
+
+
+def _volumeSum(nodeCtx: NodeContext, a, b):
+    """ a + b, where both may be textures. A constant result stays a list. """
+    if not isinstance(a, AttrPlugin) and not any(a):
+        return b
+    if not isinstance(b, AttrPlugin) and not any(b):
+        return a
+    if isinstance(a, AttrPlugin) or isinstance(b, AttrPlugin):
+        return _volumeColorOp(nodeCtx, "sum", a, colorB=b)
+    return [x + y for x, y in zip(a, b)]
 
 
 class _CyclesVolume:
@@ -583,8 +621,10 @@ class _CyclesVolume:
         return not (any(self.sigmaA) or any(self.sigmaS) or any(self.emission))
 
 
-def _accumulateCyclesVolume(socket, weight, vol, seen):
-    """ Sum the volume shaders feeding 'socket' into 'vol'. """
+def _accumulateCyclesVolume(socket, weight, vol, seen, nodeCtx: NodeContext = None):
+    """ Sum the volume shaders feeding 'socket' into 'vol'.
+        With a nodeCtx, textured inputs are exported and the sums may become textures.
+    """
     if not socket.is_linked:
         return
     node = socket.links[0].from_node
@@ -594,30 +634,33 @@ def _accumulateCyclesVolume(socket, weight, vol, seen):
 
     match node.bl_idname:
         case 'NodeReroute':
-            _accumulateCyclesVolume(node.inputs[0], weight, vol, seen)
+            _accumulateCyclesVolume(node.inputs[0], weight, vol, seen, nodeCtx)
         case 'ShaderNodeAddShader':
             for s in node.inputs:
-                _accumulateCyclesVolume(s, weight, vol, seen)
+                _accumulateCyclesVolume(s, weight, vol, seen, nodeCtx)
         case 'ShaderNodeMixShader':
             fac = _clamp01(_volumeSocketFloat(node.inputs["Fac"], "Mix"))
-            _accumulateCyclesVolume(node.inputs[1], weight * (1.0 - fac), vol, seen)
-            _accumulateCyclesVolume(node.inputs[2], weight * fac, vol, seen)
+            _accumulateCyclesVolume(node.inputs[1], weight * (1.0 - fac), vol, seen, nodeCtx)
+            _accumulateCyclesVolume(node.inputs[2], weight * fac, vol, seen, nodeCtx)
         case 'ShaderNodeVolumeAbsorption':
-            color = _volumeSocketColor(node.inputs["Color"], "Absorption Color")
-            density = _volumeSocketFloat(node.inputs["Density"], "Absorption Density")
-            for i in range(3):
-                vol.sigmaA[i] += weight * density * max(0.0, 1.0 - color[i])
+            color = _volumeInput(nodeCtx, node, "Color", "Absorption Color")
+            density = _volumeInput(nodeCtx, node, "Density", "Absorption Density")
+            if isinstance(color, AttrPlugin):
+                absorption = _volumeColorOp(nodeCtx, "difference", [1.0, 1.0, 1.0], colorB=color)
+            else:
+                absorption = [max(0.0, 1.0 - c) for c in color]
+            vol.sigmaA = _volumeSum(nodeCtx, vol.sigmaA, _volumeScaled(nodeCtx, _volumeScaled(nodeCtx, absorption, weight), density))
         case 'ShaderNodeVolumeScatter':
-            color = _volumeSocketColor(node.inputs["Color"], "Scatter Color")
-            density = _volumeSocketFloat(node.inputs["Density"], "Scatter Density")
-            for i in range(3):
-                vol.sigmaS[i] += weight * density * max(0.0, color[i])
+            color = _volumeInput(nodeCtx, node, "Color", "Scatter Color")
+            density = _volumeInput(nodeCtx, node, "Density", "Scatter Density")
+            if not isinstance(color, AttrPlugin):
+                color = [max(0.0, c) for c in color]
+            vol.sigmaS = _volumeSum(nodeCtx, vol.sigmaS, _volumeScaled(nodeCtx, _volumeScaled(nodeCtx, color, weight), density))
             vol.scatters = True
         case 'ShaderNodeEmission':
-            color = _volumeSocketColor(node.inputs["Color"], "Emission Color")
-            strength = _volumeSocketFloat(node.inputs["Strength"], "Emission Strength")
-            for i in range(3):
-                vol.emission[i] += weight * strength * color[i]
+            color = _volumeInput(nodeCtx, node, "Color", "Emission Color")
+            strength = _volumeInput(nodeCtx, node, "Strength", "Emission Strength")
+            vol.emission = _volumeSum(nodeCtx, vol.emission, _volumeScaled(nodeCtx, _volumeScaled(nodeCtx, color, weight), strength))
         case _:
             NodeContext.registerError(f"Volume shader '{node.bl_idname}' is not supported by V-Ray")
 
@@ -670,6 +713,187 @@ def _exportCyclesVolume(nodeCtx: NodeContext, mtlDesc: PluginDesc) -> bool:
     return True
 
 
+_PRINCIPLED_VOLUME_DEFAULTS = {
+    'Color'                 : [0.5, 0.5, 0.5],
+    'Color Attribute'       : '',
+    'Density'               : 1.0,
+    'Density Attribute'     : 'density',
+    'Anisotropy'            : 0.0,
+    'Absorption Color'      : [0.0, 0.0, 0.0],
+    'Emission Strength'     : 0.0,
+    'Emission Color'        : [1.0, 1.0, 1.0],
+    'Blackbody Intensity'   : 0.0,
+    'Blackbody Tint'        : [1.0, 1.0, 1.0],
+    'Temperature'           : 1000.0,
+    'Temperature Attribute' : 'temperature',
+}
+
+# Cycles' sigma * T^4 (svm_node_principled_volume) over V-Ray's (T / 3000)^4 (BlackBodyEmission).
+_BLACKBODY_MULT = 5.670373e-8 * 1e-6 / math.pi * 3000.0 ** 4
+
+
+# Principled Volume inputs that VolumeShader can take as textures
+_TEXTURED_VOLUME_INPUTS = ('Color', 'Density', 'Anisotropy', 'Emission Color', 'Emission Strength', 'Blackbody Tint', 'Temperature')
+
+
+def _principledVolumeInputs(nodeCtx: NodeContext, node):
+    """ The Principled Volume inputs, or Blender's default volume shader when node is None.
+
+        With a nodeCtx, a texture linked to one of _TEXTURED_VOLUME_INPUTS is exported and
+        returned as a plugin. Without one, every input is a constant.
+    """
+    if node is None:
+        return dict(_PRINCIPLED_VOLUME_DEFAULTS)
+
+    textured = set(_TEXTURED_VOLUME_INPUTS) if nodeCtx else set()
+    # A textured Color only converts with a black Absorption Color. Otherwise the extinction depends on the color.
+    if any(_volumeSocketColor(node.inputs['Absorption Color'], 'Absorption Color')):
+        textured.discard('Color')
+
+    inputs = {}
+    for name, default in _PRINCIPLED_VOLUME_DEFAULTS.items():
+        sock = node.inputs[name]
+        if isinstance(default, str):
+            inputs[name] = sock.default_value
+        elif (name in textured) and (_constantSource(sock) is None) and _isSocketConnected(sock):
+            with nodeCtx.push(node):
+                inputs[name] = _exportCyclesLinkedSocket(nodeCtx, sock)
+        elif isinstance(default, list):
+            inputs[name] = _volumeSocketColor(sock, name)
+        else:
+            inputs[name] = _volumeSocketFloat(sock, name)
+    return inputs
+
+
+def _volumeColor(value):
+    return value if isinstance(value, AttrPlugin) else Color(tuple(value))
+
+
+def _maskVolumeEmission(nodeCtx: NodeContext, attrs: dict, grid: str, grids: set):
+    """ Limit the emission to where the grid has data, else V-Ray emits in whole 8^3 voxel blocks. """
+    if (nodeCtx is None) or (grid not in grids):
+        return
+    desc = PluginDesc(Names.nextVirtualNode(nodeCtx, "TexVolumeFloatSampler"), "TexVolumeFloatSampler")
+    desc.setAttribute("channel", grid)
+    sampler = _exportCyclesPluginWithStats(nodeCtx, desc)
+    sampler.output = "out_float"
+    nodeCtx.volumeGrids.add(grid)
+    # 1 wherever the grid is above zero, as min(grid * 1e6, 1)
+    mask = _texFloatOp(nodeCtx, 7, _texFloatOp(nodeCtx, 0, sampler, 1e6), 1.0)
+    attrs['emission'] = _volumeScaled(nodeCtx, attrs['emission'], mask)
+
+
+def _volumeEmissionTexture(nodeCtx: NodeContext, node, color, strength: AttrPlugin):
+    """ Emission Color multiplied by a textured Emission Strength. """
+    with nodeCtx.push(node):
+        desc = PluginDesc(Names.nextVirtualNode(nodeCtx, "TexAColorOp"), "TexAColorOp")
+        desc.setAttribute("color_a", _volumeColor(color))
+        desc.setAttribute("mult_a", strength)
+        tex = _exportCyclesPluginWithStats(nodeCtx, desc)
+    tex.output = "result_a"
+    return tex
+
+
+def cyclesVolumeShaderAttrs(nodeCtx: NodeContext, outputNode, grids: set, densityScale: float) -> dict:
+    """ VolumeShader attributes for the medium on a Cycles material output's Volume socket.
+
+        outputNode is None for Blender's default volume shader. Attributes naming a grid
+        missing from 'grids' are left unset. densityScale multiplies density and emission.
+        Textures on the Principled Volume inputs are exported with nodeCtx, when it is given.
+    """
+    link = None
+    if outputNode:
+        volumeSocket = outputNode.inputs.get("Volume")
+        if not (volumeSocket and (link := getFarNodeLink(volumeSocket, requireCompatibleNode=False))):
+            return {'density': 0.0}
+
+    attrs = {'bounces': getattr(getattr(bpy.context.scene, "cycles", None), "volume_bounces", 0) + 1}
+    if (link is None) or (link.from_node.bl_idname == 'ShaderNodeVolumePrincipled'):
+        node = link.from_node if link else None
+        p = _principledVolumeInputs(nodeCtx, node)
+        color = p['Color']
+        colorTex = color if isinstance(color, AttrPlugin) else None
+        if colorTex is not None:
+            # The Absorption Color is black here, so the extinction is 1 for any color
+            color = [1.0, 1.0, 1.0]
+        # extinction = (color + (1 - color) * (1 - sqrt(absorption))) * density
+        extinction = [c + max(1.0 - c, 0.0) * max(1.0 - math.sqrt(max(a, 0.0)), 0.0) for c, a in zip(color, p['Absorption Color'])]
+        if isinstance(p['Density'], AttrPlugin):
+            attrs['density']     = densityScale
+            attrs['density_tex'] = p['Density']
+        else:
+            attrs['density']     = max(p['Density'], 0.0) * densityScale
+        attrs['transparency']   = Color(tuple(math.exp(-e) for e in extinction))
+        attrs['color']          = colorTex if colorTex is not None else Color(tuple((c / e) if e > 0.0 else 0.0 for c, e in zip(color, extinction)))
+        if isinstance(p['Anisotropy'], AttrPlugin):
+            attrs['phase_function_tex'] = p['Anisotropy']
+        else:
+            attrs['phase_function'] = p['Anisotropy']
+        if p['Density Attribute'] in grids:
+            attrs['density_channel'] = p['Density Attribute']
+        if p['Color Attribute'] in grids:
+            attrs['color_channel'] = p['Color Attribute']
+
+        strength = p['Emission Strength']
+        hasEmission = isinstance(strength, AttrPlugin) or (strength > 0.0)
+        if p['Blackbody Intensity'] > 0.0:
+            if hasEmission:
+                NodeContext.registerError("Principled Volume: Emission is dropped when Blackbody Intensity is set")
+            attrs['emission_mode']     = 2
+            attrs['emission']          = _volumeColor(p['Blackbody Tint'])
+            attrs['temperature']       = 1.0
+            if isinstance(p['Temperature'], AttrPlugin):
+                attrs['temperature_tex']   = p['Temperature']
+                attrs['temperature_scale'] = 1.0
+            else:
+                attrs['temperature_scale'] = p['Temperature']
+            attrs['emission_mult']     = _BLACKBODY_MULT * p['Blackbody Intensity'] * densityScale
+            if p['Temperature Attribute'] in grids:
+                attrs['temperature_channel'] = p['Temperature Attribute']
+        elif hasEmission:
+            attrs['emission_mode'] = 1
+            if isinstance(strength, AttrPlugin):
+                attrs['emission']      = _volumeEmissionTexture(nodeCtx, node, p['Emission Color'], strength)
+                attrs['emission_mult'] = densityScale
+            else:
+                attrs['emission']      = _volumeColor(p['Emission Color'])
+                attrs['emission_mult'] = strength * densityScale
+            _maskVolumeEmission(nodeCtx, attrs, attrs.get('density_channel', 'density'), grids)
+        attrs['emission_scaling'] = 0
+        return attrs
+
+    vol = _CyclesVolume()
+    _accumulateCyclesVolume(outputNode.inputs["Volume"], 1.0, vol, set(), nodeCtx)
+    extinction = _volumeSum(nodeCtx, vol.sigmaA, vol.sigmaS)
+    if isinstance(extinction, AttrPlugin):
+        # V-Ray's extinction is density * density_tex * -log(transparency). The magnitude goes to density_tex and
+        # the color to transparency_tex. The exponent of the color then stays below 3, far from V-Ray's 1e-6 clamp.
+        magnitude = _texFloatOp(nodeCtx, 8, _volumeColorOp(nodeCtx, "intensity", extinction), 1e-6)
+        ratio = _volumeColorOp(nodeCtx, "division", extinction, colorB=[1.0, 1.0, 1.0], multB=magnitude)
+        attrs['density']      = densityScale
+        attrs['density_tex']  = magnitude
+        attrs['transparency'] = _volumeColorOp(nodeCtx, "exp", ratio, -1.0)
+        if not isinstance(vol.sigmaS, AttrPlugin) and not any(vol.sigmaS):
+            attrs['color'] = Color((0.0, 0.0, 0.0))
+        elif not isinstance(vol.sigmaA, AttrPlugin) and not any(vol.sigmaA):
+            attrs['color'] = Color((1.0, 1.0, 1.0))
+        else:
+            denominator = _volumeColorOp(nodeCtx, "maximum", extinction, colorB=[1e-6, 1e-6, 1e-6])
+            attrs['color'] = _volumeColorOp(nodeCtx, "division", vol.sigmaS, colorB=denominator)
+    else:
+        density = max(extinction) or 1.0
+        attrs['density']      = density * densityScale
+        attrs['transparency'] = Color(tuple(math.exp(-e / density) for e in extinction))
+        attrs['color']        = Color(tuple((s / e) if e > 0.0 else 0.0 for s, e in zip(vol.sigmaS, extinction)))
+    if isinstance(vol.emission, AttrPlugin) or any(vol.emission):
+        attrs['emission_mode'] = 1
+        attrs['emission']      = _volumeColor(vol.emission)
+        attrs['emission_mult'] = densityScale
+        _maskVolumeEmission(nodeCtx, attrs, 'density', grids)
+    attrs['emission_scaling'] = 0
+    return attrs
+
+
 def _exportCyclesBsdfPrincipled(nodeCtx: NodeContext):
     node: bpy.types.ShaderNodeBsdfPrincipled = nodeCtx.node
     pluginName = Names.treeNode(nodeCtx)
@@ -681,9 +905,7 @@ def _exportCyclesBsdfPrincipled(nodeCtx: NodeContext):
 
     _exportCyclesFloatAttribute(nodeCtx, mtlDesc, "Alpha", "opacity")
 
-    # Diffuse roughness was added in 4.3
-    if bpy.app.version >= (4, 3, 0):
-        _exportCyclesFloatAttribute(nodeCtx, mtlDesc, "Diffuse Roughness", "roughness")
+    _exportCyclesFloatAttribute(nodeCtx, mtlDesc, "Diffuse Roughness", "roughness")
     _exportCyclesMixedAttribute(nodeCtx, mtlDesc, "Emission Color", "Emission Strength", "self_illumination")
 
     _exportCyclesFloatAttribute(nodeCtx, mtlDesc, "Metallic", "metalness")
@@ -1184,7 +1406,7 @@ def _exportCyclesFlatProcedural(nodeCtx: NodeContext, nodeLink: FarNodeLink, lab
     """ Stand-in for a Cycles procedural V-Ray has no plugin for. Dropping the link instead leaves
         the consumer on V-Ray's own default - a 0.8 grey diffuse, which read 17x too bright for a
         dark brick wall - so emit the pattern's mean colour and say so. """
-    NodeContext.registerError(f"{label} has no V-Ray equivalent; it is converted to its average " "colour and the pattern is lost")
+    NodeContext.registerError(f"{label} has no V-Ray equivalent; it is converted to its average colour and the pattern is lost")
 
     if colorInputs:
         mean = [sum(_getSocketValue(nodeCtx.node.inputs[n], SocketValueType.Color)[i]
@@ -1824,7 +2046,8 @@ def _exportCyclesImageNode(nodeCtx: NodeContext, nodeLink: FarNodeLink, isEnviro
     else:
         imagePath = ""
 
-    if imagePath and image_utils.imageUpdated(image):
+    # A material conversion exports without a renderer, so there is nothing to reload.
+    if imagePath and image_utils.imageUpdated(image) and nodeCtx.exporterCtx.renderer:
         # Reset the file attribute to force reload of the image file.
         # Note: Does not work in GPU mode.
         # [GPU_BROKEN_MODIFIED_IMAGES_RELOAD_IPR]
@@ -2086,23 +2309,42 @@ def _exportCyclesBlackbodyNode(nodeCtx: NodeContext):
     pluginName = Names.treeNode(nodeCtx)
     texDesc = PluginDesc(pluginName, "TexTemperature")
 
-    _exportCyclesFloatAttribute(nodeCtx, texDesc, "Temperature", "temperature")
-    texDesc.setAttribute("color_mode", 1) # from temperature
+    temperatureSocket = nodeCtx.node.inputs["Temperature"]
+    if _isSocketConnected(temperatureSocket):
+        _exportCyclesFloatAttribute(nodeCtx, texDesc, "Temperature", "temperature")
+        texDesc.setAttribute("color_mode", 1) # from temperature
+    else:
+        # V-Ray's temperature colour is peak-normalized and a little off Cycles' hue. Use Cycles'
+        # own fit instead, which also carries the emitted magnitude (1.77 red at 3000 K).
+        from vray_blender.exporting.light_convert import cyclesBlackbody
+        col = cyclesBlackbody(temperatureSocket.default_value)
+        peak = max(col.r, col.g, col.b)
+        texDesc.setAttribute("color_mode", 0) # from color
+        texDesc.setAttribute("color", Color((col.r / peak, col.g / peak, col.b / peak)))
+        texDesc.setAttribute("rgb_multiplier", peak)
 
     return _exportCyclesPluginWithStats(nodeCtx, texDesc)
 
 def _texSpaceTransform(nodeCtx: NodeContext):
     """ Blender's Generated coordinates are the object-space point normalized over the mesh's
-        texture space: 0.5*(P - C)/S + 0.5. C and S are per-mesh constants, so the whole
+        texture space (a volume's bounding box): 0.5*(P - C)/S + 0.5. C and S are per-mesh constants, so the whole
         normalization collapses into a single matrix on the object-space point. """
     obj = nodeCtx.exporterCtx.objectContext.get()
     mesh = obj.data if obj else None
-    if (mesh is None) or (not hasattr(mesh, "texspace_location")):
+    if isinstance(mesh, bpy.types.Volume):
+        # A volume has no texture space. Cycles normalizes over its bounding box (volume_normalized_position).
+        lo = Vector([min(c[i] for c in obj.bound_box) for i in range(3)])
+        hi = Vector([max(c[i] for c in obj.bound_box) for i in range(3)])
+        C, S = (lo + hi) / 2, (hi - lo) / 2
+        if not all(S):
+            # Empty volume
+            return Matrix()
+    elif (mesh is None) or (not hasattr(mesh, "texspace_location")):
         return Matrix()
-
-    C = mesh.texspace_location
-    # Blender keeps texspace_size away from zero and preserves its sign, so no guard is needed.
-    S = mesh.texspace_size
+    else:
+        C = mesh.texspace_location
+        # Blender keeps texspace_size away from zero and preserves its sign, so no guard is needed.
+        S = mesh.texspace_size
     k = (0.5 / S[0], 0.5 / S[1], 0.5 / S[2])
 
     m = Matrix.Diagonal((k[0], k[1], k[2], 1.0))
@@ -2294,9 +2536,10 @@ def _exportCyclesCurvesNode(nodeCtx: NodeContext, isColor: bool):
     colorSocket = node.inputs["Color"] if isColor else nodeCtx.node.inputs["Vector"]
     input = None
     if _isSocketConnected(colorSocket):
-        input: AttrPlugin = _exportCyclesLinkedSocket(nodeCtx, colorSocket)
+        input = _exportCyclesLinkedSocket(nodeCtx, colorSocket)
     else:
         input = _getSocketValue(colorSocket, SocketValueType.Color)
+    source = input
 
     if isColor:
         rgbCurve = curveMapping.curves[3]
@@ -2323,17 +2566,20 @@ def _exportCyclesCurvesNode(nodeCtx: NodeContext, isColor: bool):
 
     simpleSpline = _detectSimpleSpline(curveMapping.curves[0]) and _detectSimpleSpline(curveMapping.curves[1]) and _detectSimpleSpline(curveMapping.curves[2])
     if simpleSpline:
-        return input
+        result = input
+    else:
+        seperateChannelSplineName = Names.nextVirtualNode(nodeCtx, "TexRemap") if isColor else Names.treeNode(nodeCtx)
+        seperateChannelSplineDesc = PluginDesc(seperateChannelSplineName, "TexRemap")
 
-    seperateChannelSplineName = Names.nextVirtualNode(nodeCtx, "TexRemap") if isColor else Names.treeNode(nodeCtx)
-    seperateChannelSplineDesc = PluginDesc(seperateChannelSplineName, "TexRemap")
+        _exportSplineColorData(seperateChannelSplineDesc, curveMapping)
 
-    _exportSplineColorData(seperateChannelSplineDesc, curveMapping)
+        seperateChannelSplineDesc.setAttribute("input_color", input)
+        seperateChannelSplineDesc.setAttribute("type", 1) # remap color
 
-    seperateChannelSplineDesc.setAttribute("input_color", input)
-    seperateChannelSplineDesc.setAttribute("type", 1) # remap color
+        result = _exportCyclesPluginWithStats(nodeCtx, seperateChannelSplineDesc, True)
 
-    return _exportCyclesPluginWithStats(nodeCtx, seperateChannelSplineDesc, True)
+    # RGB Curves blends the curved colour with its input by 'Fac'.
+    return _wrapColorFactorSocket(nodeCtx, node.inputs["Fac"], source, result) if isColor else result
 
 def _exportCyclesFloatCurveNode(nodeCtx: NodeContext):
     node: bpy.types.ShaderNodeFloatCurve = nodeCtx.node
@@ -2431,10 +2677,30 @@ def _exportCyclesAttributeNodeHelper(nodeCtx: NodeContext, nodeLink: FarNodeLink
         texAColorOp.output = "alpha"
         return texAColorOp
 
+def _exportCyclesVolumeSampler(nodeCtx: NodeContext, fromSocket: bpy.types.NodeSocket, grid: str, isFloat: bool):
+    """ Read a volume grid with V-Ray's volume samplers. """
+    texDesc = PluginDesc(_outputScopedName(nodeCtx, fromSocket.name), "TexVolumeFloatSampler" if isFloat else "TexVolumeColorSampler")
+    texDesc.setAttribute("channel", grid)
+    sampler = _exportCyclesPluginWithStats(nodeCtx, texDesc)
+    sampler.output = "out_float" if isFloat else "out_color"
+    nodeCtx.volumeGrids.add(grid)
+    return sampler
+
+def _exportCyclesVolumeInfoNode(nodeCtx: NodeContext, nodeLink: FarNodeLink):
+    """ Volume Info reads the 'color', 'density', 'flame' and 'temperature' grids, like Cycles. """
+    fromSocket = nodeLink.from_socket
+    if not nodeCtx.isVolume:
+        NodeContext.registerError("Volume Info is only supported in volume shaders")
+        return AttrPlugin()
+    return _exportCyclesVolumeSampler(nodeCtx, fromSocket, fromSocket.identifier.lower(), fromSocket.identifier != "Color")
+
 def _exportCyclesAttributeNode(nodeCtx: NodeContext, nodeLink: FarNodeLink):
     node: bpy.types.ShaderNodeAttribute = nodeCtx.node
     fromSocket = nodeLink.from_socket
     preferUserAttribute = node.attribute_type in ('INSTANCER', 'OBJECT')
+    if nodeCtx.isVolume and (node.attribute_type == 'GEOMETRY'):
+        # Inside a volume a geometry attribute is a grid
+        return _exportCyclesVolumeSampler(nodeCtx, fromSocket, node.attribute_name, fromSocket.identifier == "Fac")
     if fromSocket.identifier in ("Color", "Vector", "Alpha"):
         return _exportCyclesAttributeNodeHelper(nodeCtx, nodeLink, node.attribute_name, preferUserAttribute)
     elif fromSocket.identifier == "Fac":
@@ -2624,11 +2890,24 @@ def _exportCyclesBumpNode(nodeCtx: NodeContext):
 
 def _exportCyclesObjectInfoNode(nodeCtx: NodeContext, nodeLink: FarNodeLink):
     fromSocket = nodeLink.from_socket
+    if fromSocket.name == "Color":
+        # The object color is exported as a predefined user attribute of the object's Node.
+        texDesc = PluginDesc(_outputScopedName(nodeCtx, "Color"), "TexUserColor")
+        texDesc.setAttribute("user_attribute", USER_ATTR_OBJECT_COLOR)
+        texDesc.setAttribute("attribute_priority", 1)
+        texDesc.setAttribute("default_color", AColor((1.0, 1.0, 1.0, 1.0)))
+        return _exportCyclesPluginWithStats(nodeCtx, texDesc)
+    if fromSocket.name == "Alpha":
+        texDesc = PluginDesc(_outputScopedName(nodeCtx, "Alpha"), "TexUserScalar")
+        texDesc.setAttribute("user_attribute", USER_ATTR_OBJECT_ALPHA)
+        texDesc.setAttribute("attribute_priority", 1)
+        texDesc.setAttribute("default_value", 1.0)
+        return _exportCyclesPluginWithStats(nodeCtx, texDesc)
+
     pluginName = Names.treeNode(nodeCtx)
     texDesc = PluginDesc(pluginName, "TexSampler")
     texSampler = _exportCyclesPluginWithStats(nodeCtx, texDesc)
     texSampler.output = "object_id"
-    # TODO: Color and alpha will have to be user attributes exported from the object's viewport color.
     if fromSocket.name == "Object Index":
         texSampler.output = "object_id"
     elif fromSocket.name == "Material Index":
@@ -2944,6 +3223,14 @@ def _exportCyclesVectorInput(nodeCtx: NodeContext, socket: bpy.types.NodeSocket)
     value = _exportCyclesLinkedSocket(nodeCtx, socket) if _isSocketConnected(socket) else _getSocketValue(socket, SocketValueType.Color)
     if isinstance(value, AttrPlugin) and "UVWGen" in value.pluginType:
         value = _exportUVWToColor(nodeCtx, value)
+    elif isinstance(value, Color) and min(value) < 0.0 and not nodeCtx.exporterCtx.renderer:
+        # Convert Materials (no renderer) imports into color sockets that clamp at 0, so it writes
+        # max(v, 0) - max(-v, 0) instead.
+        diffDesc = PluginDesc(Names.nextVirtualNode(nodeCtx, "TexAColorOp"), "TexAColorOp")
+        diffDesc.setAttribute("mode", 4) # difference
+        diffDesc.setAttribute("color_a", Color([max(c, 0.0) for c in value]))
+        diffDesc.setAttribute("color_b", Color([max(-c, 0.0) for c in value]))
+        value = _exportCyclesPluginWithStats(nodeCtx, diffDesc)
     return value
 
 
@@ -3120,13 +3407,12 @@ def _exportLayerWeightBias(nodeCtx: NodeContext, input: AttrPlugin):
             texFloatOp.output = "bias_schlick"
             return texFloatOp
     else:
-        blend = _getSocketValue(blendSocket, SocketValueType.Float)
-        if not math.isclose(blend, 0.5):
-            blend = _clamp(blend, 0.0, 1.0 - 1e-5)
-            if blend < 0.5:
-                blend = 2.0 * blend
-            else:
-                blend = 0.5 / (1.0 - blend)
+        # svm_node_layer_weight skips the power at 0.5, where the remap below is exactly 1.
+        blend = _clamp(_getSocketValue(blendSocket, SocketValueType.Float), 0.0, 1.0 - 1e-5)
+        if blend < 0.5:
+            blend = 2.0 * blend
+        else:
+            blend = 0.5 / (1.0 - blend)
         texPowName = Names.nextVirtualNode(nodeCtx, "TexFloatOp")
         texPowDesc = PluginDesc(texPowName, "TexFloatOp")
         texPowDesc.setAttribute("float_a", input)
@@ -3241,6 +3527,15 @@ def _exportCyclesColorMixNode(nodeCtx: NodeContext, isColorMix: bool, isLegacy=F
     else:
         A, B = node.inputs["A"], node.inputs["B"]
     textures = [wrapMixInput(A), wrapMixInput(B)]
+    if isColorMix and node.blend_type in ('BURN', 'DODGE'):
+        # Cycles puts the factor inside these two (svm_mix_burn / svm_mix_dodge): a full burn against
+        # lerp(white, B, factor), a full dodge with lerp(black, B, factor). Fading the blend in is far off.
+        mixDesc = PluginDesc(Names.nextVirtualNode(nodeCtx, "TexMix"), "TexMix")
+        mixDesc.setAttribute("color1", WHITE_COLOR if node.blend_type == 'BURN' else BLACK_COLOR)
+        mixDesc.setAttribute("color2", textures[1])
+        mixDesc.setAttribute("mix_map", masks[1])
+        textures[1] = _exportCyclesPluginWithStats(nodeCtx, mixDesc)
+        masks[1] = wrapAsTexture(nodeCtx, WHITE_COLOR)
     texDesc.setAttribute("blend_modes", blendModes)
     texDesc.setAttribute("textures", textures)
     texDesc.setAttribute("masks", masks)
@@ -3456,5 +3751,9 @@ def _exportCyclesNoiseNode(nodeCtx: NodeContext, nodeLink: FarNodeLink):
             nodeCtx.popUVWTransform()
             texDesc.setAttribute("uvwgen", uvwgen)
 
-    return _exportCyclesPluginWithStats(nodeCtx, texDesc)
+    tex = _exportCyclesPluginWithStats(nodeCtx, texDesc)
+    if nodeLink.from_socket.identifier == "Fac":
+        # Fac is the noise's alpha output
+        tex.output = "out_alpha"
+    return tex
 

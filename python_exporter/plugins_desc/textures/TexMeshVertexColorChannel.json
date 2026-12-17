@@ -1,6 +1,6 @@
 
 {
-    "Desciption" : "TexMeshVertexColorChannel",
+    "Description" : "TexMeshVertexColorChannel",
     "ID" : "TexMeshVertexColorChannel",
     "Name" : "Mesh Vertex Color Channel",
     "Parameters" : 

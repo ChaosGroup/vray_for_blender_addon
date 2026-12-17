@@ -278,16 +278,16 @@ void SceneExporter::requestRenderChannel(int channelType, const std::string& plu
 }
 
 
-void SceneExporter::queuePendingRef(nb::object&& ref)
+void SceneExporter::queuePendingRef(std::shared_ptr<void>&& data)
 {
 	std::lock_guard lock(m_pendingRefsMtx);
-	m_pendingRefs.push_back(std::move(ref));
+	m_pendingRefs.push_back(std::move(data));
 }
 
 
 void SceneExporter::drainPendingRefs()
 {
-	std::vector<nb::object> refs;
+	std::vector<std::shared_ptr<void>> refs;
 	{
 		std::lock_guard lock(m_pendingRefsMtx);
 		refs.swap(m_pendingRefs);
@@ -300,118 +300,87 @@ void SceneExporter::drainPendingRefs()
 }
 
 
+template <class Data, class Job>
+void SceneExporter::runExportJob(const char* timerName, std::shared_ptr<Data> data, bool asyncExport, Job job)
+{
+	// Called from Python, so the GIL is already held. Drop the data of the jobs done so far now,
+	// rather than holding it all until finishExport() - an instancer copies its arrays for the job.
+	drainPendingRefs();
+
+	if (!asyncExport) {
+		{
+			ScopeTimer tm(std::string(timerName) + " sync");
+			job(*data);
+		}
+		nb::gil_scoped_acquire gil;
+		data.reset();
+		return;
+	}
+
+	m_wg->add(1);
+	m_threadManager->addTask([this, timerName, data, job](int, const std::atomic<bool> &) mutable {
+		// Declared first so the wait group is notified last, once the data is queued
+		NotifyTaskDone<CondWaitGroup> doneTask(*m_wg);
+
+		{
+			ScopeTimer tm(timerName);
+			job(*data);
+		}
+
+		queuePendingRef(std::move(data));
+	}, ThreadManager::Priority::LOW);
+}
+
+
 void SceneExporter::exportMesh(MeshDataPtr mesh, bool asyncExport)
 {
-	if (asyncExport) {
-		m_wg->add(1);
-		m_threadManager->addTask([this, mesh](int, const std::atomic<bool> &)mutable{
-			NotifyTaskDone<CondWaitGroup> doneTask(*m_wg);
-
-			PluginDesc pluginDesc(mesh->name, "GeomStaticMesh");
-
-			{
-
-				ScopeTimer tm("fillMeshData async");
-				Assets::fillMeshData(*mesh, pluginDesc);
-			}
-
-			m_exporter->exportPlugin(pluginDesc);
-
-			queuePendingRef(std::move(mesh->ref));
-			mesh.reset();
-		}, ThreadManager::Priority::LOW);
-	} else {
-		PluginDesc pluginDesc(mesh->name, "GeomStaticMesh");
-		ScopeTimer tm("fillMeshData sync");
-		Assets::fillMeshData(*mesh, pluginDesc);
+	runExportJob("exportMesh", std::move(mesh), asyncExport, [this](const MeshData& mesh) {
+		PluginDesc pluginDesc(mesh.name, "GeomStaticMesh");
+		Assets::fillMeshData(mesh, pluginDesc);
 		m_exporter->exportPlugin(pluginDesc);
-		nb::gil_scoped_acquire gil;
-		mesh.reset();
-	}
+	});
 }
 
 
 void SceneExporter::exportHair(HairDataPtr hair)
 {
-	m_wg->add(1);
-	m_threadManager->addTask([this, hair](int, const std::atomic<bool> &) mutable {
-		NotifyTaskDone<CondWaitGroup> doneTask(*m_wg);
-
-		ScopeTimer tm("exportHair");
-		Assets::exportGeomHair(*hair, *m_exporter);
-
-		{
-			nb::gil_scoped_acquire gil;
-			hair.reset();
-		}
-
-	}, ThreadManager::Priority::LOW);
+	runExportJob("exportHair", std::move(hair), true, [this](const HairData& hair) {
+		Assets::exportGeomHair(hair, *m_exporter);
+	});
 }
 
 
 void SceneExporter::exportSmoke(SmokeDataPtr smoke)
 {
-	m_wg->add(1);
-	m_threadManager->addTask([this, smoke](int, const std::atomic<bool> &) mutable {
-		NotifyTaskDone<CondWaitGroup> doneTask(*m_wg);
-
+	runExportJob("exportSmoke", std::move(smoke), true, [this](SmokeData& smoke) {
 		using Matrix = float[4][4];
-		AttrTransform transform(*reinterpret_cast<Matrix*>(smoke->transform.data()));
-
-		ScopeTimer tm("exportSmoke");
-		Assets::exportVRayNodePhxShaderSim(smoke->name, smoke->cacheDir, transform, smoke->domainRes.data(), *m_exporter);
-
-		{
-			nb::gil_scoped_acquire gil;
-			smoke.reset();
-		}
-
-	}, ThreadManager::Priority::LOW);
+		AttrTransform transform(*reinterpret_cast<Matrix*>(smoke.transform.data()));
+		Assets::exportVRayNodePhxShaderSim(smoke.name, smoke.cacheDir, transform, smoke.domainRes.data(), *m_exporter);
+	});
 }
-
 
 
 void SceneExporter::exportPointCloud(PointCloudDataPtr pc, bool asyncExport)
 {
-	if (asyncExport) {
-		m_wg->add(1);
-		m_threadManager->addTask([this, pc](int, const std::atomic<bool> &) mutable {
-			NotifyTaskDone<CondWaitGroup> doneTask(*m_wg);
+	runExportJob("exportPointCloud", std::move(pc), asyncExport, [this](const PointCloudData& pc) {
+		Assets::exportPointCloud(pc, *m_exporter);
+	});
+}
 
-			ScopeTimer tm("exportPointCloud");
-			Assets::exportPointCloud(*pc, *m_exporter);
 
-			{
-				nb::gil_scoped_acquire gil;
-				pc.reset();
-			}
-
-		}, ThreadManager::Priority::LOW);
-	} else {
-		ScopeTimer tm("exportPointCloud sync");
-		Assets::exportPointCloud(*pc, *m_exporter);
-		nb::gil_scoped_acquire gil;
-		pc.reset();
-	}
+void SceneExporter::exportGaussianSplats(GaussianSplatDataPtr gs, bool asyncExport)
+{
+	runExportJob("exportGaussianSplats", std::move(gs), asyncExport, [this](const GaussianSplatData& gs) {
+		Assets::exportGaussianSplats(gs, *m_exporter);
+	});
 }
 
 
 void SceneExporter::exportInstancer(InstancerDataPtr inst)
 {
-	m_wg->add(1);
-	m_threadManager->addTask([this, inst](int, const std::atomic<bool> &) mutable {
-		NotifyTaskDone<CondWaitGroup> doneTask(*m_wg);
-
-		ScopeTimer tm("exportInstancer");
-		Assets::exportInstancer(*inst, *m_exporter);
-
-		{
-			nb::gil_scoped_acquire gil;
-			inst.reset();
-		}
-
-	}, ThreadManager::Priority::LOW);
-
+	runExportJob("exportInstancer", std::move(inst), true, [this](const InstancerData& inst) {
+		Assets::exportInstancer(inst, *m_exporter);
+	});
 }
 
 

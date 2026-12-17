@@ -7,7 +7,7 @@ import os
 import bpy 
 from vray_blender import debug
 from vray_blender.lib import plugin_utils, export_utils
-from vray_blender.lib.blender_utils import hasShadowedAttrChanged, getShadowAttr, updateShadowAttr, isViewportRenderMode
+from vray_blender.lib.blender_utils import getShadowAttr, isViewportRenderMode
 from vray_blender.vray_tools.vray_proxy import loadVRayScenePreviewMesh
 from vray_blender.lib.defs import PluginDesc
 

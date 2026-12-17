@@ -17,7 +17,7 @@
 bl_info = {
     "name":        "Chaos Scatter",
     "author":      "Chaos Software",
-    "blender":     (4, 5, 0),  # pre-5.1 uses a Mesh carrier (no PointCloud.resize there)
+    "blender":     (5, 0, 0),  # pre-5.2 uses a Mesh carrier (no usable PointCloud.resize there)
     "location":    "Add menu, Object properties",
     "description": "Chaos Scatter object scattering",
     "doc_url":     "https://documentation.chaos.com/space/VBLD/1220018245",

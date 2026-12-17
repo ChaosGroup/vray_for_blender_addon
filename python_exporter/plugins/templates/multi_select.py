@@ -9,11 +9,10 @@ from vray_blender.lib import draw_utils
 from vray_blender.lib.plugin_utils import objectToAttrPlugin, forwardDeclarePlugin
 from vray_blender.exporting.tools import getInputSocketByAttr
 from vray_blender.nodes.tools import getFilterFunction
-from vray_blender.nodes.utils import getNodeOfPropGroup
+from vray_blender.nodes.utils import getNodeOfPropGroup, selectedObjectTagUpdate
 from vray_blender.plugins import getPluginAttr
 from vray_blender.plugins.templates import common
 
-from vray_blender.bin import VRayBlenderLib as vray
 
 class TemplateMultiObjectSelect(common.VRayObjectSelector):
 
@@ -58,6 +57,8 @@ class TemplateMultiObjectSelect(common.VRayObjectSelector):
             return
 
         attrName = widgetAttr['name']
+        # A column of its own, so that the widgets drawn after this one keep their decorators.
+        layout = layout.column()
         panel = layout
         panel.use_property_decorate = False # Animation not supported for object lists
 
@@ -129,23 +130,65 @@ class TemplateMultiObjectSelect(common.VRayObjectSelector):
         else:
             return (bpy.data, collName)
 
+class LightLinkListItem(common.TemplateListItem):
+    """ An item of a light's Include / Exclude list """
+    illumination: bpy.props.BoolProperty(
+        name = "Illumination",
+        description = "Include / exclude the illumination of the object by the light",
+        default = True,
+        update = selectedObjectTagUpdate
+    )
+
+    shadows: bpy.props.BoolProperty(
+        name = "Shadows",
+        description = "Include / exclude the shadows the object casts from the light",
+        default = True,
+        update = selectedObjectTagUpdate
+    )
+
+
+# Not a subclass of VRAY_UL_SimpleList: registering a subclass of a registered class makes Blender
+# drop the base's Python class, and every VRAY_UL_SimpleList then draws empty rows.
+class VRAY_UL_LightLinkList(bpy.types.UIList):
+    """ A light's Include / Exclude list, with an Illumination and a Shadows toggle per item. """
+    def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index):
+        row = layout.row(align=True)
+        common.drawSimpleListItem(row, item)
+        row.prop(item, 'illumination', text='', icon='OUTLINER_OB_LIGHT')
+        row.prop(item, 'shadows', text='', icon='SHADING_SOLID')
+
+
 class TemplateSelectGeometries(common.VRayObjectSelector):
-    """ Select multuple geometry objects from the active scene.
+    """ Select multuple geometry objects from the active scene. Used by the lights' Include / Exclude list.
 
         NOTE: This template is meant to be used without a backing widget description.
     """
+    selectedItems: bpy.props.CollectionProperty(
+        type = LightLinkListItem
+    )
+
     def onFilterObject(self, obj):
         # Return the poll (filter) function for the Object Select field
         if filterFn := getFilterFunction('', 'filters.filterGeometries'):
             return filterFn(obj)
         return True
 
+    def copy(self, dest: 'TemplateSelectGeometries'):
+        super().copy(dest)
+
+        # The base copy adds the items anew, with the toggles on
+        for item in self.selectedItems:
+            if destItem := dest.selectedItems.get(item.name):
+                destItem.illumination = item.illumination
+                destItem.shadows = item.shadows
+
+
     def onSelectionChanged(self, context: bpy.types.Context):
         if node := getattr(context, 'active_node', None):
             node.update()
 
         if obj := getattr(context, 'active_object', None):
-            context.active_object.update_tag()
+            obj.update_tag()
 
         # Also update the light this list belongs to. It may not be the selected object.
         self.id_data.update_tag()
@@ -162,6 +205,8 @@ class TemplateSelectGeometries(common.VRayObjectSelector):
 def getRegClasses():
     return (
         TemplateMultiObjectSelect,
+        LightLinkListItem,
+        VRAY_UL_LightLinkList,
         TemplateSelectGeometries
     )
 

@@ -54,7 +54,8 @@
         },
         {
             "attr": "filter_type",
-            "desc": "The internal texture filtering method."
+            "desc": "The internal texture filtering method.",
+            "items_hidden_unless_set": ["5"]
         },
         {
             "attr": "interpolation",

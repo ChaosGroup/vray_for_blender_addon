@@ -4,7 +4,7 @@
 
 import bpy
 
-from vray_blender import debug
+from vray_blender import debug, features
 from vray_blender.nodes.customRenderChannelNodes import customRenderChannelNodesDesc
 from vray_blender.nodes import utils as NodeUtils, links as NodeLinks, specials
 from vray_blender.nodes.tools import isVrayNode, OBJECT_TREE_TYPES
@@ -12,6 +12,7 @@ from vray_blender.plugins import PLUGINS, getPluginModule, findPluginModule
 from vray_blender.exporting.tools import resolveInternalLink
 from vray_blender.exporting.update_tracker import UpdateFlags, UpdateTracker, UpdateTarget
 from vray_blender.lib import class_utils, draw_utils, blender_utils, lib_utils
+from vray_blender.lib.defs import USER_ATTR_OBJECT_COLOR
 from vray_blender.lib.names import syncObjectUniqueName
 from vray_blender.lib.mixin import VRayNodeBase
 from vray_blender.ui import classes
@@ -28,6 +29,7 @@ VRayNodeTypes = {
     'TEXTURE'       : [],
     'UVWGEN'        : [],
     'RENDERCHANNEL' : [],
+    'VOLUME'        : [],
     'MISC'          : [],
 }
 
@@ -41,6 +43,7 @@ VRayNodeTypeIcon = {
     'TEXTURE'       : 'TEXTURE',
     'UVWGEN'        : 'GROUP_UVS',
     'RENDERCHANNEL' : 'SCENE_DATA',
+    'VOLUME'        : 'VOLUME_DATA',
 }
 
 
@@ -69,7 +72,7 @@ class VRAY_OT_swap_node(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return hasattr(bpy.ops.node, 'swap_node') and bpy.ops.node.swap_node.poll()
+        return hasattr(bpy.ops.node, 'swap_node') and bpy.ops.node.swap_node.poll()  # type: ignore[call-arg]
 
     def execute(self, context):
         with NodeUtils.DisableAutoConnect():
@@ -307,6 +310,7 @@ def _pollMaterialNodeTreeSelected(context):
     return context.object and \
         (context.object.type in blender_utils.TypesThatSupportMaterial
          or blender_utils.isNonGeometryExportedAsGeometry(context.object)) and \
+        not blender_utils.isGaussianSplatCloud(context.object) and \
         context.scene.vray.ActiveNodeEditorType == "SHADER"
 
 
@@ -397,8 +401,8 @@ class NODE_MT_vray_add_textures(bpy.types.Menu):
         )
 
         _nodeOperatorWithSearchableEnumSocket(
-            context, layout, 'VRayNodeTexUserColor', 'TexUserColor.mode',
-            _getSearchableEnumVariants('TexUserColor', 'mode'), isInSwapMenu = isInSwapMenu
+            context, layout, 'VRayNodeTexUserColor', 'TexUserColor.user_attribute',
+            [(USER_ATTR_OBJECT_COLOR, 'Object Color')], isInSwapMenu = isInSwapMenu
         )
 
         _nodeOperatorWithSearchableEnumSocket(
@@ -462,11 +466,6 @@ class NODE_MT_vray_add_attributes(bpy.types.Menu):
             setting = props.settings.add()
             setting.name = attrProp
             setting.value = repr(name)
-
-            if isColor:
-                setting = props.settings.add()
-                setting.name = 'TexUserColor.mode'
-                setting.value = repr('1')  # Color Attribute mode
 
 
 class NODE_MT_vray_add_texture_utilities(bpy.types.Menu):
@@ -697,6 +696,24 @@ class NODE_MT_vray_add_effects(bpy.types.Menu):
         self.drawMenu(self.layout, context)
 
 
+class NODE_MT_vray_add_volume(bpy.types.Menu):
+    bl_label = 'Volume'
+    bl_idname = 'NODE_MT_vray_add_volume'
+    bl_options = { 'SEARCH_ON_KEY_PRESS' }
+
+    @classmethod
+    def poll(cls, context):
+        return features.isEnabled(features.Feature.VOLUMES) and _pollMaterialNodeTreeSelected(context)
+
+    @staticmethod
+    def drawMenu(layout, context, isInSwapMenu = False):
+        for idname, label in buildItemsList('VOLUME') + buildItemsList('TEXTURE', 'VOLUME'):
+            _nodeOperator(layout, idname, label=label, isInSwapMenu = isInSwapMenu)
+
+    def draw(self, context):
+        self.drawMenu(self.layout, context)
+
+
 class NODE_MT_vray_add_render_channels(bpy.types.Menu):
     bl_label = 'Render Channels'
     bl_idname = 'NODE_MT_vray_add_render_channels'
@@ -733,6 +750,9 @@ class NODE_MT_vray_add_layout(bpy.types.Menu):
     @staticmethod
     def drawMenu(layout, context, isInSwapMenu = False):
         _nodeOperator(layout, 'VRayPluginListHolder', isInSwapMenu = isInSwapMenu)
+        if hasattr(bpy.types, 'NodeComment'):
+            # Blender 5.3+
+            _nodeOperator(layout, 'NodeComment', isInSwapMenu = isInSwapMenu)
         _nodeOperator(layout, 'NodeFrame', searchWeight=-1, isInSwapMenu = isInSwapMenu)
         _nodeOperator(layout, 'NodeReroute', isInSwapMenu = isInSwapMenu)
 
@@ -841,13 +861,17 @@ def setUniqueRenderChannelName(node: bpy.types.Node, isNewNode: bool):
         render channel however, create a new unique name by adding a numeric suffix.
     """
     propGroup = NodeUtils.getVrayPropGroup(node)
-    channelName = propGroup.name
+    baseName = propGroup.name
+    if not isNewNode:
+        # V-Ray prefixes the element's EXR layer and file name with it. An empty name writes over the beauty.
+        baseName = baseName.strip() or blender_utils.getPropertyDefaultValue(propGroup, 'name')
+    channelName = baseName
 
     attempt = 1
     while any([n for n in node.id_data.nodes if isVrayNode(n) and (n.vray_type == 'RENDERCHANNEL') \
                                                 and n != node \
                                                 and NodeUtils.getVrayPropGroup(n).name == channelName]):
-        channelName = f"{propGroup.name} {attempt}"
+        channelName = f"{baseName} {attempt}"
         attempt += 1
 
     # Prevent infinite recursion
@@ -954,8 +978,27 @@ def vrayNodeUpdate(self: VRayNodeBase):
     # node tree updates are not generated by Blender for some reason (it seems that they are only
     # generated if any of the node's sockets is a stock Blender socket). This is why we need
     # to manually tag the nodetree as having been updated
+
+    # A material conversion gets this call for every node of the tree after each new socket or link. Its tree
+    # needs no link handling (see isLinkHandlingSkipped()), so tagging the tree's users once is all there is to do.
+    if NodeUtils.isLinkHandlingSkipped():
+        parentNodeTree = self.id_data
+        if NodeUtils.isFirstBulkUpdate(parentNodeTree):
+            _tagNodeTreeUsers(self, parentNodeTree)
+            parentNodeTree.update_tag()
+        return
+
     super(type(self), self).update()
     parentNodeTree = self.id_data
+
+    # A bulk build (import, conversion) gets this call for every node of the tree after each change, and the
+    # material tags are deferred to its end anyway. Tag the users of a material or group tree once per build.
+    if (not NodeUtils.isAutoConnectEnabled()) and hasattr(parentNodeTree, 'vray') \
+            and parentNodeTree.vray.tree_type in ('MATERIAL', 'GROUP'):
+        if NodeUtils.isFirstBulkUpdate(parentNodeTree):
+            _tagNodeTreeUsers(self, parentNodeTree)
+        parentNodeTree.update_tag()
+        return
 
     # If the node is not connected to the tree output, do not trigger an update.
     if not NodeUtils.isNodeConnectedToTreeOutput(self):
@@ -967,11 +1010,18 @@ def vrayNodeUpdate(self: VRayNodeBase):
     if fnNodeUpdate := getattr(findPluginModule(self.vray_plugin), "nodeUpdate", None):
         fnNodeUpdate(self)
 
-    # For V-Ray nodes, update the object whose nodetree has changed
+    _tagNodeTreeUsers(self, parentNodeTree)
+
+    parentNodeTree.update_tag()
+    updateNodeMutedState(self)
+
+
+def _tagNodeTreeUsers(node: VRayNodeBase, parentNodeTree: bpy.types.NodeTree):
+    """ Tag for update the object whose node tree has changed. """
     if hasattr(parentNodeTree, 'vray'):
         match parentNodeTree.vray.tree_type:
             case 'MATERIAL':
-                if mtl := NodeUtils.findDataObjFromNode(bpy.data.materials, self):
+                if mtl := NodeUtils.findDataObjFromNode(bpy.data.materials, node):
                     if not lib_utils.isRestrictedContext(bpy.context):
                         UpdateTracker.tagMtlTopology(bpy.context, mtl)
                     # Force-redraw Properties areas so the material preview widget picks up
@@ -984,18 +1034,15 @@ def vrayNodeUpdate(self: VRayNodeBase):
             case treeType if treeType in OBJECT_TREE_TYPES:
                 NodeUtils.tagObjectTree(parentNodeTree)
             case 'LIGHT':
-                if light := NodeUtils.findDataObjFromNode(bpy.data.lights, self):
+                if light := NodeUtils.findDataObjFromNode(bpy.data.lights, node):
                     UpdateTracker.tagUpdate(light, UpdateTarget.LIGHT, UpdateFlags.TOPOLOGY)
             case 'WORLD':
-                if self.vray_type == 'RENDERCHANNEL':
+                if node.vray_type == 'RENDERCHANNEL':
                     # Suppress updates for render channel nodes.
                     # They should be exported only once during the first "full" export
                     pass
             case 'GROUP':
                 NodeUtils.tagGroupTreeUsers(parentNodeTree)
-
-    parentNodeTree.update_tag()
-    updateNodeMutedState(self)
 
 
 def updateNodeMutedState(node: bpy.types.Node):
@@ -1233,7 +1280,7 @@ class NodeSidePropertiesDraw:
 
     @staticmethod
     def _drawSidebarProps(self, context):
-        if context.engine == 'VRAY_RENDER_RT':
+        if classes.pollEngine(context):
             from vray_blender.lib import draw_utils
             from vray_blender.ui import node_slots
 
@@ -1278,6 +1325,7 @@ def _drawVRayAddMenuContents(layout, isInSwapMenu = False):
 
     menu('environment')
     menu('effects')
+    menu('volume')
     menu('render_channels')
     layout.separator()
 
@@ -1309,6 +1357,9 @@ def _drawNonVRayConversionOptions(layout, context, vrayType):
                 layout.operator("vray.convert_world", icon="WORLD", text="Convert to V-Ray World")
             return True
     elif vrayType == 'SHADER':
+        if not pinned and blender_utils.isGaussianSplatCloud(context.object):
+            # Gaussian splats take no material, so there is nothing to convert or add
+            return True
         mtl = snode.id_from if pinned else blender_utils.getActiveMaterial(context.object)
         if mtl is not None and not mtl.vray.is_vray_class:
             layout.operator_context = 'INVOKE_DEFAULT'
@@ -1376,6 +1427,8 @@ def _drawVRaySwapMenuHook(self, context: bpy.types.Context):
         layout.menu('NODE_MT_vray_swap_geometry')
     elif vrayType == 'EFFECT':
         layout.menu('NODE_MT_vray_swap_effects')
+    elif vrayType == 'VOLUME':
+        layout.menu('NODE_MT_vray_swap_volume')
     elif vrayType == 'RENDERCHANNEL':
         layout.menu('NODE_MT_vray_swap_render_channels')
     elif node.bl_idname in {'VRayNodeTransform', 'VRayNodeMatrix', 'VRayNodeVector'}:
@@ -1402,6 +1455,7 @@ def _getSwapMenuClasses():
             (NODE_MT_vray_add_selectors, 'Selectors'),
             (NODE_MT_vray_add_environment, 'Environment'),
             (NODE_MT_vray_add_effects, 'Effects'),
+            (NODE_MT_vray_add_volume, 'Volume'),
             (NODE_MT_vray_add_render_channels, 'Render Channels'),
             (NODE_MT_vray_add_layout, 'Layout'),
         ]
@@ -1444,6 +1498,7 @@ def _getMenuClasses():
         NODE_MT_vray_add_selectors,
         NODE_MT_vray_add_environment,
         NODE_MT_vray_add_effects,
+        NODE_MT_vray_add_volume,
         NODE_MT_vray_add_render_channels,
         NODE_MT_vray_add_layout,
         NODE_MT_vray_add_groups,
@@ -1469,9 +1524,7 @@ def register():
         bpy.utils.register_class(cls)
 
     bpy.types.NODE_MT_add.append(_drawVRayAddMenuHook)
-    # Node swap is not fully available in 4.5
-    if hasattr(bpy.types, 'NODE_MT_swap'):
-        bpy.types.NODE_MT_swap.append(_drawVRaySwapMenuHook)
+    bpy.types.NODE_MT_swap.append(_drawVRaySwapMenuHook)
 
     bpy.utils.register_class(VRAY_OT_swap_node)
     bpy.utils.register_class(VRAY_OT_add_group_node)
@@ -1479,8 +1532,7 @@ def register():
 
 def unregister():
     bpy.utils.unregister_class(VRAY_OT_add_group_node)
-    if hasattr(bpy.types, 'NODE_MT_swap'):
-        bpy.types.NODE_MT_swap.remove(_drawVRaySwapMenuHook)
+    bpy.types.NODE_MT_swap.remove(_drawVRaySwapMenuHook)
     bpy.types.NODE_MT_add.remove(_drawVRayAddMenuHook)
 
     for cls in reversed(_getSwapMenuClasses()):

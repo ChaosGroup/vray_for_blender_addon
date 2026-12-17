@@ -6,6 +6,10 @@
             "ui": {
                 "display_name": "ID Gen Tex Round Mode"
             }
+        },
+        {
+            "attr": "random_mode",
+            "default": "1"
         }
     ]
 }

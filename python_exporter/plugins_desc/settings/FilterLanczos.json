@@ -1,6 +1,6 @@
 
 {
-    "Desciption" : "FilterLanczos",
+    "Description" : "FilterLanczos",
     "ID" : "FilterLanczos",
     "Name" : "Filter Lanczos",
     "Parameters" : 

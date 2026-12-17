@@ -3,13 +3,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 import bpy
-from vray_blender.utils.upgrade_scene import scopedForUpgrade, isImportScopeActive
 import os
-
 from mathutils import Vector
 import numpy as np
 
-from vray_blender.ui.classes import pollEngine
+from vray_blender.utils.upgrade_scene import scopedForUpgrade, isImportScopeActive
+from vray_blender.lib.engine_utils import pollEngine
 from vray_blender import debug
 from vray_blender.exporting.tools import isObjectVrayProxy
 from vray_blender.operators import VRAY_OT_message_box_base
@@ -97,7 +96,7 @@ def computeBasisMatrix(vertices: np.ndarray, boundingBox: np.ndarray, isFlatObje
             
     if v2 is None:
         # Couldn't find a point that is sufficiently far, invent one
-        linePerpendicular = vec0Curr.cross(vec01).normalize()
+        linePerpendicular = vec01.orthogonal().normalized()
         v2 = linePerpendicular * minPtDistance
         addedVertices.append(v2)
 

@@ -9,8 +9,8 @@ namespace VRayForBlender::Interop
 {
 using ExporterType = VrayZmqWrapper::ExporterType;
 
-void ExporterSettings::setDRHosts(nb::object hosts) {
-	drHosts = toVector<std::string>(hosts);
+void ExporterSettings::setDRHosts(StrList hosts) {
+	drHosts = std::move(hosts);
 }
 
 ExporterType ExporterSettings::getExporterType() const
@@ -85,6 +85,20 @@ PointCloudData::PointCloudData(nb::object obj) :
 {}
 
 
+GaussianSplatData::GaussianSplatData(nb::object obj) :
+	name         (nb::cast<std::string>(obj.attr("name"))),
+	positions    (fromDataArray<float[3]>(obj.attr("positions"))),
+	radianceBase (fromDataArray<float[4]>(obj.attr("radianceBase"))),
+	scales       (fromDataArray<float[3]>(obj.attr("scales"))),
+	rotations    (fromDataArray<float[4]>(obj.attr("rotations"))),
+	ref          (obj)
+{
+	for (nb::handle arr : nb::cast<nb::list>(obj.attr("sh"))) {
+		sh.push_back(fromDataArray<float[3]>(nb::borrow<nb::object>(arr)));
+	}
+}
+
+
 InstancerData::InstancerData(nb::object obj) :
 	name		(nb::cast<std::string>(obj.attr("name"))),
 	itemCount	(nb::cast<int>(obj.attr("count"))),
@@ -107,8 +121,12 @@ SmokeData::SmokeData(const nb::object& obj) :
 }
 
 
-std::string ZmqServerArgs::getAddress(int serverPort) const 
+std::string ZmqServerArgs::getAddress(int serverPort) const
 {
+	// In IPC mode 'serverPort' holds the server PID, which names the socket file.
+	if (VrayZmqWrapper::useIpcTransport()) {
+		return VrayZmqWrapper::ipcEndpointForPid(serverPort);
+	}
 	return "tcp://127.0.0.1:" + std::to_string(serverPort);
 }
 

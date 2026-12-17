@@ -111,8 +111,15 @@ class FurExporter(ExporterBase):
 
         return pluginDesc
 
-    def exportFursOfObject(self, obj: bpy.types.Object, instance: bpy.types.DepsgraphObjectInstance = None):
-        """ Export the GeomHair plugins for the fur objects that have selected the given object. """
+    def exportFursOfObject(self,
+                           obj: bpy.types.Object,
+                           instance: bpy.types.DepsgraphObjectInstance = None,
+                           sharedDataName: str = None):
+        """ Export the GeomHair plugins for the fur objects that have selected the given object.
+
+            sharedDataName is the shared geometry the instance's Node references, see
+            GeometryExporter.exportObject().
+        """
 
         # Keyed by the growth mesh the fur object selected, for instances too. The instanced object
         # *is* the selected object - resolving the key from 'instance.parent' instead looked the map
@@ -122,7 +129,7 @@ class FurExporter(ExporterBase):
         return [
             (nodePlugin.name, furTrackId, furName)
             for furTrackId, furName in self._furGizmoObjTrackIdMap[gizmoObjTrackId]
-            if (nodePlugin := self._exportGeomHairPlugin(furTrackId, obj, instance))
+            if (nodePlugin := self._exportGeomHairPlugin(furTrackId, obj, instance, sharedDataName))
         ]
 
     def furTrackIdsSelecting(self, gizmoObjTrackId: int) -> list[int]:
@@ -151,7 +158,7 @@ class FurExporter(ExporterBase):
                 vray.pluginUpdateInt(self.renderer, pluginName, "visible", isShown)
 
     def _exportGeomHairPlugin(self, furObjTrackId: int, geometryObject: bpy.types.Object,
-        instance: bpy.types.DepsgraphObjectInstance = None):
+        instance: bpy.types.DepsgraphObjectInstance = None, sharedDataName: str = None):
         
         objTrackId = getObjTrackId(geometryObject)
         furObject, furPluginDesc = self.exportedFurPluginDesc.get(furObjTrackId, (None, None))
@@ -165,7 +172,7 @@ class FurExporter(ExporterBase):
             return None
         
         objName = Names.object(geometryObject, instance)
-        dataName = Names.objectData(geometryObject, instance)
+        dataName = sharedDataName or Names.objectData(geometryObject, instance)
         isInstance = instance is not None
 
 

@@ -31,7 +31,10 @@ def nodeInit(node: bpy.types.Node):
         vrayMtl.option_use_roughness = prefs.mtl_use_roughness
     
     updateShadowAttr(vrayMtl, 'option_use_roughness')
-    
+
+    # Off by default so materials from older scenes, which never stored it, keep their look.
+    # New materials get it on, as in V-Ray for 3ds Max and Maya.
+    vrayMtl.refract_energy_preservation = True
 
 
 def nodeInsertLink(link: bpy.types.NodeLink):
@@ -52,12 +55,17 @@ def nodeInsertLink(link: bpy.types.NodeLink):
         fromNode = getLinkedFromSocket(toSock).node
         toNode = toSock.node
     
+        amountAttr = attrName.replace('_type', '_amount')
         if fromNode.bl_idname in NORMAL_MAP_TEXTURES:
             # Set 'explicit' type to indicate that the connected texture is a normal map
             setattr(toNode.BRDFVRayMtl, attrName, '6')
+            # The strength comes from the normal map node. The bump amount is hidden in explicit mode,
+            # V-Ray CPU ignores it and GPU multiplies by it, so keep it at 1.
+            setattr(toNode.BRDFVRayMtl, amountAttr, 1.0)
         elif getattr(toNode.BRDFVRayMtl, attrName) == '6':
-            # Set default bump type
+            # Set default bump type and amount
             setattr(toNode.BRDFVRayMtl, attrName, '0')
+            toNode.BRDFVRayMtl.property_unset(amountAttr)
 
         
 

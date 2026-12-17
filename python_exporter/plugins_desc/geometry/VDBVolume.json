@@ -1,6 +1,6 @@
 
 {
-    "Desciption" : "VDBVolume",
+    "Description" : "VDBVolume",
     "ID" : "VDBVolume",
     "Name" : "VDB Volume",
     "Parameters" : 
@@ -142,6 +142,15 @@
                 "max" : 10000,
                 "min" : -10000
             }
+        },
+        
+        {
+            "attr" : "channels",
+            "default" : null,
+            "desc" : "Render channels in which the result of this shader will be written to",
+            "elements_count" : 0,
+            "type" : "PLUGIN_LIST",
+            "ui" : {}
         }
     ],
     "Type" : "GEOMETRY",

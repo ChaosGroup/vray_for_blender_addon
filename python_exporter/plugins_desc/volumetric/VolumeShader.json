@@ -1,0 +1,373 @@
+
+{
+    "Description" : "VolumeShader",
+    "ID" : "VolumeShader",
+    "Name" : "Volume Shader",
+    "Parameters" : 
+    [
+        
+        {
+            "attr" : "overall_mult",
+            "default" : 1.0,
+            "desc" : "(WIP) Overall multiplier controlling the combined shader output",
+            "type" : "FLOAT",
+            "ui" : 
+            {
+                "display_name" : "Overall multiplier"
+            }
+        },
+        
+        {
+            "attr" : "bounces",
+            "default" : -1,
+            "desc" : "(WIP) Number of scatter bounces. The actual number of scatter bounces computed is still limited by the number of diffuse bounces set in the scene/renderer settings. Setting the number of scatter bounces to a negative value is equivalent on using the scene/renderer diffuse bounces limit",
+            "type" : "INT",
+            "ui" : 
+            {
+                "display_name" : "Bounces"
+            }
+        },
+        
+        {
+            "attr" : "density",
+            "default" : 0.009999999776482582,
+            "desc" : "(WIP) Volume density",
+            "type" : "FLOAT",
+            "ui" : 
+            {
+                "display_name" : "Density"
+            }
+        },
+        
+        {
+            "attr" : "density_tex",
+            "default" : 0.0,
+            "desc" : "(WIP) Volume density texture. A multiplier for the density parameter that allows modulating the volume density with texture",
+            "type" : "FLOAT_TEXTURE",
+            "ui" : 
+            {
+                "display_name" : "Density (map)"
+            }
+        },
+        
+        {
+            "attr" : "density_channel",
+            "default" : "",
+            "desc" : "(WIP) Volume density channel. The name of the volume cache channel which will be used to modulate the volume density",
+            "type" : "STRING",
+            "ui" : 
+            {
+                "display_name" : "Density channel"
+            }
+        },
+        
+        {
+            "attr" : "transparency",
+            "default" : [ 0.3678799867630005, 0.3678799867630005, 0.3678799867630005 ],
+            "desc" : "(WIP) The transparency of the volume at a thickness equal to the mean free path (1/'density') of the volume.It's the color of a white ray after traveling such distance inside the volume.Non-gray colors will result in colored attenuation of the light passing through the volume.This parameter changes the extinction coefficient of the volume while the 'color' sets the single scattering albedo",
+            "type" : "COLOR",
+            "ui" : 
+            {
+                "display_name" : "Transparency"
+            }
+        },
+        
+        {
+            "attr" : "transparency_tex",
+            "default" : [ 0.0, 0.0, 0.0, 0.0 ],
+            "desc" : "(WIP) Texture for volume transparency",
+            "type" : "TEXTURE",
+            "ui" : 
+            {
+                "display_name" : "Transparency (map)"
+            }
+        },
+        
+        {
+            "attr" : "transparency_channel",
+            "default" : "",
+            "desc" : "(WIP) Volume transprency channel. The name of the volume cache channel to be used as source for the volume transparency",
+            "type" : "STRING",
+            "ui" : 
+            {
+                "display_name" : "Transparency channel"
+            }
+        },
+        
+        {
+            "attr" : "color",
+            "default" : [ 1.0, 1.0, 1.0 ],
+            "desc" : "(WIP) Volume scatter color i.e. the color of the volume when illuminated by light source",
+            "type" : "COLOR",
+            "ui" : 
+            {
+                "display_name" : "Color"
+            }
+        },
+        
+        {
+            "attr" : "color_tex",
+            "default" : [ 0.0, 0.0, 0.0, 0.0 ],
+            "desc" : "(WIP) Texture for the volume color",
+            "type" : "TEXTURE",
+            "ui" : 
+            {
+                "display_name" : "Color (map)"
+            }
+        },
+        
+        {
+            "attr" : "color_channel",
+            "default" : "",
+            "desc" : "(WIP) Volume color channel. The name of the volume cache channel to be used as a source for the volume color",
+            "type" : "STRING",
+            "ui" : 
+            {
+                "display_name" : "Color channel"
+            }
+        },
+        
+        {
+            "attr" : "color_mult",
+            "default" : 1.0,
+            "desc" : "(WIP) Additional multiplier for the volume color",
+            "type" : "FLOAT",
+            "ui" : 
+            {
+                "display_name" : "Color multiplier",
+                "min" : 0.0
+            }
+        },
+        
+        {
+            "attr" : "phase_function",
+            "default" : 0.0,
+            "desc" : "(WIP) Controls the asymmetry parameter of the Henyey-Greenstein phase function used for the anisotropic volumetric scattering computation. Accepts values in the interval [-1 1]. Negative values correspond to backward scattering, positive values to forward scattering and a value of zero to isotropic ('diffuse'). ",
+            "type" : "FLOAT",
+            "ui" : 
+            {
+                "display_name" : "Phase function",
+                "max" : 1.0,
+                "min" : -1.0
+            }
+        },
+        
+        {
+            "attr" : "phase_function_tex",
+            "default" : 0.0,
+            "desc" : "(WIP) Texture for the phase function",
+            "type" : "FLOAT_TEXTURE",
+            "ui" : 
+            {
+                "display_name" : "Phase function (map)"
+            }
+        },
+        
+        {
+            "attr" : "emission_mode",
+            "default" : 0,
+            "desc" : "(WIP) The emission computation mode: 0 - disabled; 1 - enabled (more values can be added in the future)",
+            "type" : "INT",
+            "ui" : 
+            {
+                "display_name" : "Emission mode"
+            }
+        },
+        
+        {
+            "attr" : "emission_scaling",
+            "default" : 1,
+            "desc" : "(WIP) The emission scaling mode: 0 - none; 1 - density; 2 - absorption (more values can be added in the future)",
+            "type" : "INT",
+            "ui" : 
+            {
+                "display_name" : "Emission mode"
+            }
+        },
+        
+        {
+            "attr" : "emission",
+            "default" : [ 1.0, 1.0, 1.0 ],
+            "desc" : "(WIP) Volume emission color. Controls the volume emission (self-illumination)",
+            "type" : "COLOR",
+            "ui" : 
+            {
+                "display_name" : "Emission"
+            }
+        },
+        
+        {
+            "attr" : "emission_tex",
+            "default" : [ 0.0, 0.0, 0.0, 0.0 ],
+            "desc" : "(WIP) Texture for the volume emission color",
+            "type" : "TEXTURE",
+            "ui" : 
+            {
+                "display_name" : "Emission (map)"
+            }
+        },
+        
+        {
+            "attr" : "emission_channel",
+            "default" : "",
+            "desc" : "(WIP) Volume emission channel. The name of the volume cache channel to be used as a source for the volume emission",
+            "type" : "STRING",
+            "ui" : 
+            {
+                "display_name" : "Emission channel"
+            }
+        },
+        
+        {
+            "attr" : "emission_mult",
+            "default" : 1.0,
+            "desc" : "(WIP) Addtional emission color multiplier",
+            "type" : "FLOAT",
+            "ui" : 
+            {
+                "display_name" : "Emission multiplier"
+            }
+        },
+        
+        {
+            "attr" : "temperature",
+            "default" : 1.0,
+            "desc" : "(WIP) Volume temperature",
+            "type" : "FLOAT",
+            "ui" : 
+            {
+                "display_name" : "Temperature"
+            }
+        },
+        
+        {
+            "attr" : "temperature_tex",
+            "default" : 0.0,
+            "desc" : "(WIP) Texture for volume temperature",
+            "type" : "FLOAT_TEXTURE",
+            "ui" : 
+            {
+                "display_name" : "Temperature (map)"
+            }
+        },
+        
+        {
+            "attr" : "temperature_channel",
+            "default" : "",
+            "desc" : "(WIP) Volume temperature channel. The channel name to be used as a source for the volume temperature",
+            "type" : "STRING",
+            "ui" : 
+            {
+                "display_name" : "Temperature channel"
+            }
+        },
+        
+        {
+            "attr" : "temperature_scale",
+            "default" : 1.0,
+            "desc" : "(WIP) Scaling factor for the volume temperature input",
+            "type" : "FLOAT",
+            "ui" : 
+            {
+                "display_name" : "Temperature scale"
+            }
+        },
+        
+        {
+            "attr" : "anisotropic_scattering_optimization",
+            "default" : 0,
+            "desc" : "(WIP) Controls the automatic (builtin) anisotropic scattering optimization: 0 - disabled; 1 - enabled (might be dropped in the final version of the shader). The effect of the anisotropic scattering optimization is similar to using the density and phase function  falloff controls. It's not meant to be used in conjuction with (stacked on top of) the falloffs. When enabled the anisotropic scattering optimization can significantly reduce the render times for highly scattering volumes (clouds for example). Due to certain assumptions made as part of the optimization, the optimized rendering result will more or less deviate from the rendering result produced by the exact (brute-force) anisotropic scattering computation. ",
+            "type" : "INT",
+            "ui" : {}
+        },
+        
+        {
+            "attr" : "density_falloff",
+            "default" : 0.0,
+            "desc" : "(WIP) Parameter controlling the rate at which the volume density is reduced for higher scatter bounces. Setting the falloff to a value greater than 0 will lead to exponential reduction of the volume density for the successive scatter bounces. This way the light propagation through highly scattering volumes such as clouds can be simulated with lower number of scatter bounces. Density falloff amount around 0.25 can be used as a starting point for creating a cloud shader. By default the density reduction is engaged after the first scatter bounce. The 'density_falloff_start' parameter can be used to shift the effect to higher bounces. ",
+            "type" : "FLOAT",
+            "ui" : 
+            {
+                "display_name" : "Density Falloff"
+            }
+        },
+        
+        {
+            "attr" : "density_falloff_tex",
+            "default" : 0.0,
+            "desc" : "(WIP) Texture for the density falloff",
+            "type" : "FLOAT_TEXTURE",
+            "ui" : 
+            {
+                "display_name" : "Density Falloff (map)"
+            }
+        },
+        
+        {
+            "attr" : "density_falloff_start",
+            "default" : 0,
+            "desc" : "(WIP) Controls the scatter bounce at which the density folloff application is engaged.The value of the parameter gives the last scatter bounce that is unaffected by the falloff. ",
+            "type" : "INT",
+            "ui" : 
+            {
+                "display_name" : "Density Falloff Start",
+                "min" : 0
+            }
+        },
+        
+        {
+            "attr" : "phase_function_falloff",
+            "default" : 0.0,
+            "desc" : "(WIP) Parameter controlling the rate at which the phase function asymmetry (anisotropy) is reduced for higher scatter bounces. Setting the falloff to a value greater than 0 will lead to exponential reduction of the phase function asymmetry for the successive higher scatter bounces. This will simplify the multiple scattering computation, which can reduce the render times significantly. Beside that the anisotropy falloff can potentially be used to bring back the volume shape details, which other will be lost if using highly anistropic phase function, while retaining the silver lining effect. Phase function falloff amount around 1 can be used as a starting point for creating a cloud shader. By default the anisotropy reduction is engaged after the first scatter bounce. The 'phase_function_falloff_start' parameter can be used to shift the effect to higher bounces. ",
+            "type" : "FLOAT",
+            "ui" : 
+            {
+                "display_name" : "Phase Function Falloff"
+            }
+        },
+        
+        {
+            "attr" : "phase_function_falloff_tex",
+            "default" : 0.0,
+            "desc" : "(WIP) Texture for the phase function falloff",
+            "type" : "FLOAT_TEXTURE",
+            "ui" : 
+            {
+                "display_name" : "Phase Function Falloff (map)"
+            }
+        },
+        
+        {
+            "attr" : "phase_function_falloff_start",
+            "default" : 0,
+            "desc" : "(WIP) Controls the scatter bounce at which the phase function folloff application is engaged.The value of the parameter gives the last scatter bounce that is unaffected by the falloff. ",
+            "type" : "INT",
+            "ui" : 
+            {
+                "display_name" : "Phase Function Falloff Start"
+            }
+        },
+        
+        {
+            "attr" : "channels",
+            "default" : null,
+            "desc" : "Render channels in which the result of this shader will be written to",
+            "elements_count" : 0,
+            "type" : "PLUGIN_LIST",
+            "ui" : {}
+        },
+        
+        {
+            "attr" : "lpe_label",
+            "default" : "",
+            "desc" : "Light path expressions material label which can be used to identify the volume shader",
+            "type" : "STRING",
+            "ui" : {}
+        }
+    ],
+    "Type" : "VOLUMETRIC",
+    "Widget" : 
+    {
+        "widgets" : []
+    }
+}

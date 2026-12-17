@@ -1,6 +1,6 @@
 
 {
-    "Desciption" : "TexVolumeColorSampler",
+    "Description" : "TexVolumeColorSampler",
     "ID" : "TexVolumeColorSampler",
     "Name" : "Volume Color Sampler",
     "Parameters" : 

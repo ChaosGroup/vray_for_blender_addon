@@ -329,7 +329,8 @@ class ChaosScatterSurface(bpy.types.PropertyGroup):
     )
     map_channel_name: StringProperty(
         name = "UV Map",
-        description = "UV map name used for UV-based distribution and maps (overrides the index)",
+        description = "UV map of the targets used for UV-based distribution and maps. Empty means "
+                      "the first one",
         default = "",
         update = onScatterParamUpdate,
     )
@@ -733,7 +734,6 @@ class ChaosScatterClusterLayer(bpy.types.PropertyGroup):
         default = "Layer",
     )
     models: CollectionProperty(type = ChaosScatterLayerModelItem)
-    models_active_index: IntProperty(default = 0)
     strokes: CollectionProperty(type = ChaosScatterClusterStroke)
     color: FloatVectorProperty(
         name = "Brush Color", subtype = 'COLOR', size = 3,
@@ -818,19 +818,19 @@ class ChaosScatterClusters(bpy.types.PropertyGroup):
     clusters_gen_roughness: FloatProperty(
         name = "Roughness",
         description = "How ragged the cluster borders are, in percent",
-        default = 0.0, min = 0.0, max = 100.0,
+        default = 0.0, min = 0.0, max = 100.0, precision = 1, subtype = 'PERCENTAGE',
         update = onScatterParamUpdate,
     )
     clusters_gen_edge_blend: FloatProperty(
         name = "Edge Blend",
         description = "How far the model choice blends across a cluster border, in percent",
-        default = 0.0, min = 0.0, max = 100.0,
+        default = 0.0, min = 0.0, max = 100.0, precision = 1, subtype = 'PERCENTAGE',
         update = onScatterParamUpdate,
     )
     clusters_gen_diversity: FloatProperty(
         name = "Diversity",
         description = "How much the generated clusters vary in size and shape, in percent",
-        default = 0.0, min = 0.0, max = 100.0,
+        default = 0.0, min = 0.0, max = 100.0, precision = 1, subtype = 'PERCENTAGE',
         update = onScatterParamUpdate,
     )
     cluster_instances_color_map: PointerProperty(
@@ -853,12 +853,6 @@ class ChaosScatterClusters(bpy.types.PropertyGroup):
         name = "Erase",
         description = "Erase painted cluster strokes instead of adding them",
         default = False,
-    )
-    paint_sub_layer: IntProperty(
-        name = "Sublayer",
-        description = "Stacking order of new strokes inside the layer: a stroke only overrides "
-                      "strokes on a lower sublayer",
-        default = 0, min = 0,
     )
 
 
@@ -995,6 +989,30 @@ class ChaosScatterDisplay(bpy.types.PropertyGroup):
     )
 
 
+class ChaosScatterCompat(bpy.types.PropertyGroup):
+    """ The compatibility_* values of a scatter imported from a .vrscene. When use_override is on
+        they replace the pinned params.COMPAT_FLAGS, so the scatter keeps placing instances the
+        way the source did. The defaults are the pinned values. No UI.
+    """
+    use_override: BoolProperty(default = False, options = {'HIDDEN'})
+
+    compatibility_skip_transformations_rebase: BoolProperty(default = True, options = {'HIDDEN'})
+    compatibility_skip_original_rotation: BoolProperty(default = True, options = {'HIDDEN'})
+    compatibility_sample_model_tm_at_rest_pose: BoolProperty(default = True, options = {'HIDDEN'})
+    compatibility_spline_scatter_normals_refdir: BoolProperty(default = True, options = {'HIDDEN'})
+    compatibility_planar_map_no_scale_swap: BoolProperty(default = True, options = {'HIDDEN'})
+    compatibility_light_bounding_box_mode: IntProperty(default = 0, min = 0, max = 2, options = {'HIDDEN'})
+    compatibility_single_channel_limitation: BoolProperty(default = True, options = {'HIDDEN'})
+    compatibility_edited_instances_avoidance_legacy: BoolProperty(default = False, options = {'HIDDEN'})
+    compatibility_omit_rest_pose_transformations: BoolProperty(default = False, options = {'HIDDEN'})
+    compatibility_tiny_triangles_scattering: BoolProperty(default = False, options = {'HIDDEN'})
+    compatibility_altitude_falloff_unstable_randomization: BoolProperty(default = False, options = {'HIDDEN'})
+    compatibility_altitude_falloff_inconsistency: BoolProperty(default = False, options = {'HIDDEN'})
+    compatibility_transforms_inconsistency: BoolProperty(default = False, options = {'HIDDEN'})
+    compatibility_use_volatile_edited_instance_ids: BoolProperty(default = False, options = {'HIDDEN'})
+    compatibility_cyclic_map_channel_selection: BoolProperty(default = True, options = {'HIDDEN'})
+
+
 class ChaosScatterSettings(bpy.types.PropertyGroup):
     is_scatter: BoolProperty(default = False, options = {'HIDDEN'})
     # Per-object namespace key for the hidden falloff-curve nodes (curves.py)
@@ -1077,6 +1095,7 @@ class ChaosScatterSettings(bpy.types.PropertyGroup):
     instance_paint: PointerProperty(type = ChaosScatterInstancePaint)
     camera_clipping: PointerProperty(type = ChaosScatterCameraClipping)
     display: PointerProperty(type = ChaosScatterDisplay)
+    compat: PointerProperty(type = ChaosScatterCompat)
 
 
 _CLASSES = (
@@ -1096,6 +1115,7 @@ _CLASSES = (
     ChaosScatterInstancePaint,
     ChaosScatterCameraClipping,
     ChaosScatterDisplay,
+    ChaosScatterCompat,
     ChaosScatterSettings,
 )
 

@@ -26,6 +26,7 @@ private:
 	void setupCallbacks () override;
 	bool isRenderReady  () override;
 	bool imageWasUpdated() override;
+	void setRedrawEngine(uintptr_t engine) override;
 	void renderEnd      () override;
 	bool isRendering    () override;
 
@@ -35,6 +36,9 @@ private:
 
 	std::atomic_bool	m_imageUpdated = false;		// An image update was receved from VRay
 	std::atomic_bool	m_imageReadyReceived = false; // The last frame of the currently rendered frame has been received 
+
+	std::mutex			m_redrawEngineMutex;		// Guards m_redrawEngine
+	RenderEngine*		m_redrawEngine = nullptr;	// The Blender engine that draws the images, or null
 };
 
 } // namespace VRayForBlender

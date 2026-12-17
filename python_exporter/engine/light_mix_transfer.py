@@ -6,6 +6,7 @@ import math
 
 import bpy
 
+from vray_blender.exporting.tools import getInputSocketByAttr
 from vray_blender.lib.lib_utils import getLightPluginType, getLightPropGroup
 from vray_blender import debug
 
@@ -19,6 +20,7 @@ _LS_PREFIX = "renderChannelLightSelect@"
 _LIGHT_PROPS = {
     'LightRectangle':  ('color_colortex', 'intensity'),
     'LightSphere':     ('color_colortex', 'intensity'),
+    'LightCylinder':   ('color_colortex', 'intensity'),
     'LightDome':       ('color_colortex', 'intensity'),
     'SunLight':        ('filter_color', 'intensity_multiplier'),
     'LightMesh':       ('color_colortex', 'intensity'),
@@ -77,6 +79,7 @@ def applyLightMixChanges(changes: list):
     selfIllumChange = None
     changedLights = set()    # names of light objects already changed
     changedMaterials = set() # names of materials already changed
+    collectionLights = None  # lights by collection, computed only if the by-name fallback needs it
 
     for change in changes:
         pluginName, colorR, colorG, colorB, intensityMult, enabled = change
@@ -119,8 +122,13 @@ def applyLightMixChanges(changes: list):
                 _changeLightProperties(obj, colorR, colorG, colorB, intensityMult, enabled)
                 changedLights.add(obj.name)
             elif coll := bpy.data.collections.get(channelName):
-                for obj in coll.all_objects:
-                    if obj.type == 'LIGHT':
+                if collectionLights is None:
+                    from vray_blender.exporting.light_export import groupLightsByCollection
+                    collectionLights = groupLightsByCollection(bpy.context.evaluated_depsgraph_get())
+
+                # Only the lights the 'grouped' LightMix mode exports in this channel
+                for obj in collectionLights.get(coll, []):
+                    if getLightPropGroup(obj.data, getLightPluginType(obj.data)).enabled:
                         _changeLightProperties(obj, colorR, colorG, colorB, intensityMult, enabled)
                         changedLights.add(obj.name)
             else:
@@ -210,6 +218,9 @@ def _isEmissiveMaterial(material: bpy.types.Material) -> bool:
         if node.bl_idname == 'VRayNodeBRDFToonMtl':
             if not all(math.isclose(c, 0.0) for c in node.BRDFToonMtl.self_illumination[:3]):
                 return True
+        if node.bl_idname == 'VRayNodeVolumeShader':
+            if node.VolumeShader.emission_mode != '0':
+                return True
 
     return False
 
@@ -252,3 +263,11 @@ def _changeMaterialProperties(material: bpy.types.Material, colorR, colorG, colo
                 oldColor[1] * intensityMult * colorG,
                 oldColor[2] * intensityMult * colorB
             )
+
+        elif node.bl_idname == 'VRayNodeVolumeShader':
+            # The intensity goes to the multiplier, so it also scales textured, channel and blackbody
+            # emission. The tint reaches only the flat emission color, as in V-Ray for 3ds Max.
+            node.VolumeShader.emission_mult *= intensityMult
+            colorSock = getInputSocketByAttr(node, 'emission_colortex')
+            oldColor = colorSock.value
+            colorSock.value = (oldColor[0] * colorR, oldColor[1] * colorG, oldColor[2] * colorB)

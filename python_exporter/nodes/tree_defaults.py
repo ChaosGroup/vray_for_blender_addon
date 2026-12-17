@@ -88,19 +88,28 @@ def createNodeTreeForLightObject(light: bpy.types.Light, isNewLight: bool):
     return ntree
 
 
-def addLightNodeTree(light: bpy.types.Light, isNewLight = False):
-    ntree = createNodeTreeForLightObject(light, isNewLight)
-
+def _addLightOutputNode(light: bpy.types.Light, ntree: bpy.types.NodeTree):
+    """ Add the V-Ray node matching the light's type and copy into it the values of the
+        light's property group for that type.
+    """
     lightPluginType = lib_utils.getLightPluginType(light)
     lightNode = ntree.nodes.new(f"VRayNode{lightPluginType}")
 
-    # Copy property values from light property group to the node property group
-    propGroup = getattr(light.vray, lightPluginType)
-    nodePropGroup = getattr(lightNode, lightPluginType)
+    # The copied 'units' already match the copied 'intensity', so the units update callback must not rescale it.
+    with NodeUtils.DisableAutoConnect():
+        copyPropGroupValues(getattr(light.vray, lightPluginType),
+                            getattr(lightNode, lightPluginType),
+                            getPluginModule(lightPluginType))
+    return lightNode
 
-    pluginModule = getPluginModule(lightPluginType)
 
-    copyPropGroupValues(propGroup, nodePropGroup, pluginModule)
+def addLightNodeTree(light: bpy.types.Light, isNewLight = False):
+    from vray_blender.nodes.group.node_copy import moveAnimationToNode
+
+    ntree = createNodeTreeForLightObject(light, isNewLight)
+    lightNode = _addLightOutputNode(light, ntree)
+
+    moveAnimationToNode(light, lightNode)
 
     light.vray.is_vray_class = True
 
@@ -110,6 +119,32 @@ def addLightNodeTree(light: bpy.types.Light, isNewLight = False):
     # Select only the light node so its animation channels show in the Graph Editor / Dope Sheet
     # under the default "Only Show Selected" filter (which hides unselected nodes' F-curves).
     NodeTools.selectOnlyNode(ntree, lightNode)
+
+
+def syncLightOutputNodeType(light: bpy.types.Light):
+    """ Replace the V-Ray light node if it no longer matches the light's type. A native light
+        follows its Blender type, which can be changed while another render engine is active.
+    """
+    from vray_blender.exporting.tools import getInputSocketByAttr
+
+    if light.library or not (ntree := light.node_tree):
+        return
+
+    if not (oldNode := NodeUtils.getLightOutputNode(ntree)) or \
+            (oldNode.vray_plugin == lib_utils.getLightPluginType(light)):
+        return
+
+    newNode = _addLightOutputNode(light, ntree)
+    newNode.location = oldNode.location
+
+    for oldSock in [s for s in oldNode.inputs if s.is_linked and s.vray_attr]:
+        if newSock := getInputSocketByAttr(newNode, oldSock.vray_attr):
+            ntree.links.new(oldSock.links[0].from_socket, newSock)
+
+    # The removed node's values are kept in the light's property group for its type (see vrayNodeFree).
+    ntree.nodes.remove(oldNode)
+
+    NodeTools.selectOnlyNode(ntree, newNode)
 
 
 def addObjectNodeTree(ob):
@@ -127,6 +162,8 @@ def addObjectNodeTree(ob):
 
 
 def addFurNodeTree(ob):
+    from vray_blender.nodes.group.node_copy import moveAnimationToNode
+
     ntree = bpy.data.node_groups.new(ob.name, type='VRayNodeTreeFur')
     ntree.use_fake_user = True
 
@@ -137,6 +174,7 @@ def addFurNodeTree(ob):
     furOutputNode = ntree.nodes.new('VRayNodeFurOutput')
     furOutputNode.location.y = objOutputNode.location.y - objOutputNode.height - 150
     copyPropGroupValues(ob.data.vray.GeomHair, furOutputNode.GeomHair, getPluginModule('GeomHair'))
+    moveAnimationToNode(ob.data, furOutputNode)
 
     NodeTools.deselectNodes(ntree)
 
@@ -177,7 +215,13 @@ def addMaterialNodeTree(mtl: bpy.types.Material, addDefaultTree = True, nodeType
 
     if nodeType:
         mainNode = ntree.nodes.new(nodeType)
-        ntree.links.new(mainNode.outputs[0], outputNode.inputs['Material'])
+        outSock = 'Volume' if mainNode.outputs[0].bl_idname == 'VRaySocketVolumeOutput' else 'Material'
+        ntree.links.new(mainNode.outputs[0], outputNode.inputs[outSock])
+
+        if nodeType == 'VRayNodeVolumeShader':
+            samplerNode = ntree.nodes.new('VRayNodeTexVolumeFloatSampler')
+            samplerNode.TexVolumeFloatSampler.channel = 'density'
+            ntree.links.new(samplerNode.outputs[0], next(s for s in mainNode.inputs if s.vray_attr == 'density_tex'))
 
         if nodeType in NodeUtils.MATERIAL_WRAPPER_SOCKETS:
             brdfNode = ntree.nodes.new('VRayNodeBRDFVRayMtl')

@@ -48,6 +48,8 @@ class Feature(Enum):
     OBJECT_LISTER    = ("object_lister",    True)
     VRSCENE_IMPORTER = ("vrscene_importer", True)
     NODE_THUMBNAILS  = ("node_thumbnails",  True)
+    VOLUMES          = ("volumes",          True)
+    ENMESH           = ("enmesh",           True)
 
     def __init__(self, featureName: str, enabled: bool):
         self.featureName = featureName

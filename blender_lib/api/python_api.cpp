@@ -37,6 +37,26 @@
 namespace nb = nanobind;
 namespace proto = VrayZmqWrapper;
 
+/// An nb::object that is read as a sequence of T. The generated .pyi shows it as Sequence[T].
+template <typename T>
+using PySequenceOf = nb::typed<nb::object, std::vector<T>>;
+
+/// An nb::object parameter that the generated .pyi shows as the Python class pyName.
+#define PY_OBJECT_TYPE(Alias, pyName) \
+	struct Alias##Tag {}; \
+	namespace nanobind::detail { \
+		template <> struct type_caster<Alias##Tag> { static constexpr auto Name = const_name(pyName); }; \
+	} \
+	using Alias = nb::typed<nb::object, Alias##Tag>;
+
+PY_OBJECT_TYPE(PyMeshData,          "MeshData")
+PY_OBJECT_TYPE(PyHairData,          "HairData")
+PY_OBJECT_TYPE(PySmokeData,         "SmokeData")
+PY_OBJECT_TYPE(PyInstancerData,     "InstancerData")
+PY_OBJECT_TYPE(PyPointCloudData,    "PointCloudData")
+PY_OBJECT_TYPE(PyGaussianSplatData, "GaussianSplatData")
+PY_OBJECT_TYPE(PyRenderSizes,       "RenderSizes")
+
 namespace VRayForBlender
 {
 
@@ -54,7 +74,8 @@ ExporterUPtr mainExporter;
 
 /// Set while a render job on a Blender job thread holds the pointer returned by getMainRenderer(),
 /// until it calls releaseMainRenderer(). Interactive sessions are driven from the main thread,
-/// where a teardown cannot overlap with them, so they never claim the exporter.
+/// where a teardown cannot overlap with them, so they never claim the exporter. A Vantage animation
+/// is a render job that uses an interactive exporter type.
 const SceneExporter* mainExporterJobOwner = nullptr;
 
 /// Set by discardMainRenderer() so that the next getMainRenderer() does not reuse 'mainExporter'.
@@ -77,9 +98,9 @@ ExporterUPtr scatterExporter;
 
 
 /// Check renderer parameter and return the exporter object
-inline VRayForBlender::SceneExporter* getExporter(const nb::object& renderer)
+inline VRayForBlender::SceneExporter* getExporter(uintptr_t renderer)
 {
-	auto* exporter = reinterpret_cast<VRayForBlender::SceneExporter*>(PyLong_AsVoidPtr(renderer.ptr()));
+	auto* exporter = reinterpret_cast<VRayForBlender::SceneExporter*>(renderer);
 	if (!exporter){
 		throw std::runtime_error("Empty renderer object");
 	}
@@ -207,7 +228,7 @@ ExporterUPtr relinquishMainExporter() {
 }
 
 
-size_t getMainRenderer(ExporterSettings& settings) {
+size_t getMainRenderer(ExporterSettings& settings, bool renderJob) {
 	vassert(settings.exporterType != (int)VrayZmqWrapper::ExporterType::PREVIEW);
 	static int zmqProcessID = 0;
 
@@ -240,7 +261,7 @@ size_t getMainRenderer(ExporterSettings& settings) {
 		}
 
 		exporter = mainExporter.get();
-		mainExporterJobOwner = isInteractiveExporterType(settings.getExporterType()) ? nullptr : exporter;
+		mainExporterJobOwner = renderJob ? exporter : nullptr;
 	}
 
 	// Outside the lock: initializeRenderer() talks to the ZmqServer. 'exporter' cannot be freed
@@ -262,7 +283,7 @@ void deleteMainRenderer()  {
 /// Stop reusing the main renderer, e.g. because its render job did not stop in time and its late
 /// server events would otherwise reach the next session. It is replaced by the next getMainRenderer(),
 /// not destroyed here, so that a handle still held by the caller stays valid until then.
-void discardMainRenderer(const nb::object& renderer) {
+void discardMainRenderer(uintptr_t renderer) {
 	const auto* exporter = getExporter(renderer);
 
 	std::scoped_lock lock(mainExporterMutex);
@@ -275,7 +296,7 @@ void discardMainRenderer(const nb::object& renderer) {
 /// Called by a render job once it is done with the pointer it got from getMainRenderer(). The
 /// main exporter is reused across render sessions, so this normally only drops the job's claim on
 /// it; one that a teardown had to detach is destroyed here, by the thread that was still using it.
-void releaseMainRenderer(const nb::object& renderer) {
+void releaseMainRenderer(uintptr_t renderer) {
 	const auto* exporter = getExporter(renderer);    // calls into CPython, so before the GIL drop
 
 	// ~SceneExporter joins the ZMQ poller thread and clears Python callbacks, so drop the GIL.
@@ -311,7 +332,7 @@ size_t createPreviewRenderer(ExporterSettings& settings) {
 }
 
 
-void deletePreviewRenderer(const nb::object& renderer) {
+void deletePreviewRenderer(uintptr_t renderer) {
 	const auto* exporter = getExporter(renderer);    // calls into CPython, so before the GIL drop
 
 	// ~SceneExporter joins the ZMQ poller thread and clears Python callbacks, so drop the GIL.
@@ -334,7 +355,7 @@ void deletePreviewRenderer(const nb::object& renderer) {
 	}
 }
 
-void clearScene(const nb::object& renderer)
+void clearScene(uintptr_t renderer)
 {
 	auto* exporter = getExporter(renderer);
 	exporter->clearScene();
@@ -377,11 +398,12 @@ void openCosmos(int browserPage)
 	ZmqServer::get().sendMessage(serializeMessage(proto::MsgControlOnOpenCosmos{browserPage}), true);
 }
 
-void calculateDownloadSize(const nb::object& packageIds, const nb::object& revisionIds, const nb::object& missingTextures)
+void calculateDownloadSize(std::vector<std::string> packageIds, const PySequenceOf<int>& revisionIds,
+	std::vector<std::string> missingTextures)
 {
-	vray::AttrListString attrListPackageIds = toVector<std::string>(packageIds);
+	vray::AttrListString attrListPackageIds = std::move(packageIds);
 	vray::AttrListInt attrListRevisionIds = toVector<int>(revisionIds);
-	vray::AttrListString attrListMissingTextures = vray::AttrListString(toVector<std::string>(missingTextures));
+	vray::AttrListString attrListMissingTextures = std::move(missingTextures);
 
 	ZmqServer::get().sendMessage(serializeMessage(
 		proto::MsgControlOnCosmosCalculateDownloadSize{
@@ -403,11 +425,11 @@ void downloadMissingAssets() {
 /// echoed back on the corresponding CosmosAssetSettings as 'setInstanceToken'; used to import
 /// the members of an Asset Set and match each result to its manifest instance. A tokened entry
 /// is treated as a raw package id, skipping name resolution.
-void importCosmosAsset(const nb::object& assetNames, bool applyTriplanarMapping, bool applyRealWorldScale,
-	const nb::object& instanceTokens)
+void importCosmosAsset(std::vector<std::string> assetNames, bool applyTriplanarMapping, bool applyRealWorldScale,
+	std::vector<std::string> instanceTokens)
 {
-	vray::AttrListString attrAssetNames = vray::AttrListString(toVector<std::string>(assetNames));
-	vray::AttrListString attrInstanceTokens = vray::AttrListString(toVector<std::string>(instanceTokens));
+	vray::AttrListString attrAssetNames = vray::AttrListString(std::move(assetNames));
+	vray::AttrListString attrInstanceTokens = vray::AttrListString(std::move(instanceTokens));
 
 	// A short list would silently leave the trailing entries untokened, which imports them as
 	// standalone assets and leaves their Asset Set waiting for replies that never identify it.
@@ -503,9 +525,9 @@ void cosmosSwapVariant(const std::string& packageId, int revisionId, int mtlVari
 /// missing: the previews are cached per user and outside the .blend, so a scene that came from
 /// another machine has none of them. The resolved paths come back through the variant previews
 /// callback (setCosmosVariantPreviewsCallback).
-void cosmosFetchVariantPreviews(const nb::object& packageIds, const nb::object& revisions)
+void cosmosFetchVariantPreviews(std::vector<std::string> packageIds, const PySequenceOf<int>& revisions)
 {
-	vray::AttrListString attrPackageIds = toVector<std::string>(packageIds);
+	vray::AttrListString attrPackageIds = std::move(packageIds);
 	vray::AttrListInt attrRevisions = toVector<int>(revisions);
 
 	if (attrPackageIds.getCount() != attrRevisions.getCount()) {
@@ -585,6 +607,15 @@ void setVisualDebuggerEnabled(bool enable)
 	ZmqServer::get().sendMessage(serializeMessage(proto::MsgControlSetVisualDebugger{enable}));
 }
 
+// Sets the items shown in the VFB camera-selection dropdown (on the render buttons).
+// 'items' is the scene's camera names followed by a trailing "Viewport" entry. An empty list
+// disables the dropdown. The picked index is reported back via the vfbCameraSelected callback.
+void setVfbCameraSelectionItems(std::vector<std::string> items)
+{
+	vray::AttrListString attrItems = std::move(items);
+	ZmqServer::get().sendMessage(serializeMessage(proto::MsgControlSetVfbCameraSelectionItems{std::move(attrItems)}));
+}
+
 // Sets VFB alwaysOnTop state
 void setVfbOnTop(bool alwaysOnTop)
 {
@@ -605,26 +636,26 @@ void setTelemetryState(bool anonymousState, bool personalyzedState)
 }
 
 // Function for opening VFB through RendererController connection
-void openVFBWithRenderer(const nb::object& renderer)
+void openVFBWithRenderer(uintptr_t renderer)
 {
 	auto *exporter = getExporter(renderer);
 	exporter->openVFB();
 }
 
 // Function for setting VFB "on top" through RendererController connection
-void setVfbOnTopWithRenderer(const nb::object& renderer, bool alwaysOnTop)
+void setVfbOnTopWithRenderer(uintptr_t renderer, bool alwaysOnTop)
 {
 	auto *exporter = getExporter(renderer);
 	exporter->setVfbAlwaysOnTop(alwaysOnTop);
 }
 
-void pluginCreate(const nb::object& renderer, std::string name, std::string pluginType, bool allowTypeChanges)
+void pluginCreate(uintptr_t renderer, std::string name, std::string pluginType, bool allowTypeChanges)
 {
 	auto* exporter = getExporter(renderer);
 	exporter->getPluginExporter()->pluginCreate(std::move(name), std::move(pluginType), allowTypeChanges);
 }
 
-void pluginRemove(const nb::object& renderer, std::string name)
+void pluginRemove(uintptr_t renderer, std::string name)
 {
 	auto* exporter = getExporter(renderer);
 	exporter->getPluginExporter()->pluginRemove(std::move(name));
@@ -633,7 +664,7 @@ void pluginRemove(const nb::object& renderer, std::string name)
 
 /// Common helper for all plugin property updates. Moves name/attrName through to the exporter.
 template<typename T>
-void pluginUpdateAttr(const nb::object& renderer, std::string name, std::string attrName, T value, bool animatable = true)
+void pluginUpdateAttr(uintptr_t renderer, std::string name, std::string attrName, T value, bool animatable = true)
 {
 	auto* exporter = getExporter(renderer);
 	exporter->getPluginExporter()->pluginUpdate(std::move(name), std::move(attrName),
@@ -641,34 +672,33 @@ void pluginUpdateAttr(const nb::object& renderer, std::string name, std::string 
 }
 
 // Multi-arg wrappers: construct the typed value from separate Python args, then forward.
-void pluginUpdateColor(const nb::object& renderer, std::string name, std::string attrName, float r, float g, float b, bool animatable=true)
+void pluginUpdateColor(uintptr_t renderer, std::string name, std::string attrName, float r, float g, float b, bool animatable=true)
 {
 	pluginUpdateAttr(renderer, std::move(name), std::move(attrName), vray::AttrColor(r, g, b), animatable);
 }
 
-void pluginUpdateAColor(const nb::object& renderer, std::string name, std::string attrName, float r, float g, float b, float a, bool animatable=true)
+void pluginUpdateAColor(uintptr_t renderer, std::string name, std::string attrName, float r, float g, float b, float a, bool animatable=true)
 {
 	pluginUpdateAttr(renderer, std::move(name), std::move(attrName), vray::AttrAColor(vray::AttrColor(r, g, b), a), animatable);
 }
 
-void pluginUpdateIntVector(const nb::object& renderer, std::string name, std::string attrName, int x, int y, int z, bool animatable=true)
+void pluginUpdateIntVector(uintptr_t renderer, std::string name, std::string attrName, int x, int y, int z, bool animatable=true)
 {
 	pluginUpdateAttr(renderer, std::move(name), std::move(attrName), vray::AttrList<int>{x, y, z}, animatable);
 }
 
-void pluginUpdateVector(const nb::object& renderer, std::string name, std::string attrName, float x, float y, float z, bool animatable=true)
+void pluginUpdateVector(uintptr_t renderer, std::string name, std::string attrName, float x, float y, float z, bool animatable=true)
 {
 	pluginUpdateAttr(renderer, std::move(name), std::move(attrName), vray::AttrVector{x, y, z}, animatable);
 }
 
 // List wrappers: convert Python list, then forward.
-void pluginUpdateStringList(const nb::object& renderer, std::string name, std::string attrName, const nb::object& list)
+void pluginUpdateStringList(uintptr_t renderer, std::string name, std::string attrName, std::vector<std::string> list)
 {
-	std::vector<std::string> vec = toVector<std::string>(list);
-	pluginUpdateAttr(renderer, std::move(name), std::move(attrName), vray::AttrList<std::string>(std::move(vec)), false);
+	pluginUpdateAttr(renderer, std::move(name), std::move(attrName), vray::AttrList<std::string>(std::move(list)), false);
 }
 
-void pluginUpdatePluginList(const nb::object& renderer, std::string name, std::string attrName, const nb::object& list, bool animatable=true)
+void pluginUpdatePluginList(uintptr_t renderer, std::string name, std::string attrName, const PySequenceOf<vray::AttrPlugin>& list, bool animatable=true)
 {
 	vray::AttrListPlugin pluginList;
 
@@ -682,7 +712,7 @@ void pluginUpdatePluginList(const nb::object& renderer, std::string name, std::s
 	pluginUpdateAttr(renderer, std::move(name), std::move(attrName), pluginList, animatable);
 }
 
-void pluginUpdateList(const nb::object& renderer, std::string name, std::string attrName, const nb::list& list, std::string listElemTypes, bool animatable=true)
+void pluginUpdateList(uintptr_t renderer, std::string name, std::string attrName, const nb::list& list, std::string listElemTypes, bool animatable=true)
 {
 	vray::AttrListValue attrList;
 	auto listElemTypesIt = listElemTypes.begin();
@@ -690,18 +720,18 @@ void pluginUpdateList(const nb::object& renderer, std::string name, std::string 
 	pluginUpdateAttr(renderer, std::move(name), std::move(attrName), attrList, animatable);
 }
 
-void pluginResetValue(const nb::object& renderer, std::string name, std::string attrName)
+void pluginResetValue(uintptr_t renderer, std::string name, std::string attrName)
 {
 	pluginUpdateAttr(renderer, std::move(name), std::move(attrName), vray::AttrPlugin(), true);
 }
 
-void pluginUpdateIntList(const nb::object& renderer, std::string name, std::string attrName, const nb::object& list, bool animatable=true)
+void pluginUpdateIntList(uintptr_t renderer, std::string name, std::string attrName, const PySequenceOf<int>& list, bool animatable=true)
 {
 	std::vector<int> vec = toVector<int>(list);
 	pluginUpdateAttr(renderer, std::move(name), std::move(attrName), vray::AttrList<int>(std::move(vec)), animatable);
 }
 
-void pluginUpdateFloatList(const nb::object& renderer, std::string name, std::string attrName, const nb::object& list, bool animatable=true)
+void pluginUpdateFloatList(uintptr_t renderer, std::string name, std::string attrName, const PySequenceOf<float>& list, bool animatable=true)
 {
 	std::vector<float> vec = toVector<float>(list);
 	pluginUpdateAttr(renderer, std::move(name), std::move(attrName), vray::AttrList<float>(std::move(vec)), animatable);
@@ -710,7 +740,7 @@ void pluginUpdateFloatList(const nb::object& renderer, std::string name, std::st
 /// Set a VECTOR_LIST property from a flat float sequence of length 3*N (x,y,z per vector).
 /// A general-purpose list setter (like pluginUpdateFloatList); GeomStaticMesh.vertices and the
 /// scatter spline/area vertex lists need a true VECTOR_LIST, not a generic value list.
-void pluginUpdateVectorList(const nb::object& renderer, std::string name, std::string attrName, const nb::object& floats, bool animatable=true)
+void pluginUpdateVectorList(uintptr_t renderer, std::string name, std::string attrName, const PySequenceOf<float>& floats, bool animatable=true)
 {
 	const std::vector<float> flat = toVector<float>(floats);
 	const int count = static_cast<int>(flat.size() / 3);
@@ -721,8 +751,21 @@ void pluginUpdateVectorList(const nb::object& renderer, std::string name, std::s
 	pluginUpdateAttr(renderer, std::move(name), std::move(attrName), std::move(vecList), animatable);
 }
 
+/// Set VDBVolume.cache_stream to the bytes of a packed .vdb file, read directly from Blender's PackedFile.
+void pluginUpdatePackedVolume(uintptr_t renderer, std::string name, uintptr_t packedFilePtr)
+{
+	const PackedFile* packedFile = reinterpret_cast<const PackedFile*>(packedFilePtr);
+	vray::AttrList<int> data(static_cast<int>((packedFile->size + sizeof(int) - 1) / sizeof(int)));
+	std::memcpy(data.getData()->data(), packedFile->data, packedFile->size);
+
+	vray::AttrListValue stream;
+	stream.append(vray::AttrValue(packedFile->size));
+	stream.append(vray::AttrValue(data));
+	pluginUpdateAttr(renderer, std::move(name), "cache_stream", std::move(stream));
+}
+
 // Matrix/Transform wrappers: decode Python matrix, then forward.
-void pluginUpdateMatrix(const nb::object& renderer, std::string name, std::string attrName, const nb::object& mat, bool animatable=true)
+void pluginUpdateMatrix(uintptr_t renderer, std::string name, std::string attrName, const PySequenceOf<float>& mat, bool animatable=true)
 {
 	const auto& vec = fromMat<3>(mat);
 	typedef float Matrix3[3][3];
@@ -730,7 +773,7 @@ void pluginUpdateMatrix(const nb::object& renderer, std::string name, std::strin
 	pluginUpdateAttr(renderer, std::move(name), std::move(attrName), vray::AttrMatrix(*m), animatable);
 }
 
-void pluginUpdateTransform(const nb::object& renderer, std::string name, std::string attrName, const nb::object& mat, bool animatable=true)
+void pluginUpdateTransform(uintptr_t renderer, std::string name, std::string attrName, const PySequenceOf<float>& mat, bool animatable=true)
 {
 	const auto& vec = fromMat<4>(mat);
 	typedef float Matrix4[4][4];
@@ -739,13 +782,13 @@ void pluginUpdateTransform(const nb::object& renderer, std::string name, std::st
 }
 
 // Special cases that need forceUpdate/recreate flags.
-void pluginUpdatePluginDesc(const nb::object& renderer, std::string name, std::string attrName, const vray::AttrPlugin& valuePlugin, bool animatable=true, bool forceUpdate=false)
+void pluginUpdatePluginDesc(uintptr_t renderer, std::string name, std::string attrName, const vray::AttrPlugin& valuePlugin, bool animatable=true, bool forceUpdate=false)
 {
 	auto* exporter = getExporter(renderer);
 	exporter->getPluginExporter()->pluginUpdate(std::move(name), std::move(attrName), valuePlugin, animatable, forceUpdate);
 }
 
-void pluginReCreateAttr(const nb::object& renderer, std::string name, std::string attrName, bool animatable=true)
+void pluginReCreateAttr(uintptr_t renderer, std::string name, std::string attrName, bool animatable=true)
 {
 	auto* exporter = getExporter(renderer);
 	exporter->getPluginExporter()->pluginUpdate(std::move(name), std::move(attrName), vray::AttrPlugin(), animatable, false, true);
@@ -755,7 +798,7 @@ void pluginReCreateAttr(const nb::object& renderer, std::string name, std::strin
 
 //////////////////  Object exporters  ///////////////////////////////
 
-void exportGeometry(const nb::object& renderer, const nb::object& meshData, bool asyncExport)
+void exportGeometry(uintptr_t renderer, const PyMeshData& meshData, bool asyncExport)
 {
 	auto* exporter = getExporter(renderer);
 
@@ -764,7 +807,7 @@ void exportGeometry(const nb::object& renderer, const nb::object& meshData, bool
 }
 
 
-void exportSmoke(const nb::object& renderer, const nb::object& smokeData)
+void exportSmoke(uintptr_t renderer, const PySmokeData& smokeData)
 {
 	auto *exporter = getExporter(renderer);
 
@@ -773,7 +816,7 @@ void exportSmoke(const nb::object& renderer, const nb::object& smokeData)
 }
 
 
-void exportHair(const nb::object& renderer, const nb::object& hairData)
+void exportHair(uintptr_t renderer, const PyHairData& hairData)
 {
 	auto* exporter = getExporter(renderer);
 
@@ -782,7 +825,7 @@ void exportHair(const nb::object& renderer, const nb::object& hairData)
 }
 
 
-void exportPointCloud(const nb::object& renderer, const nb::object& pcData, bool asyncExport)
+void exportPointCloud(uintptr_t renderer, const PyPointCloudData& pcData, bool asyncExport)
 {
 	auto* exporter = getExporter(renderer);
 
@@ -791,7 +834,16 @@ void exportPointCloud(const nb::object& renderer, const nb::object& pcData, bool
 }
 
 
-void exportInstancer(const nb::object& renderer, const nb::object& instancerData)
+void exportGaussianSplats(uintptr_t renderer, const PyGaussianSplatData& gsData, bool asyncExport)
+{
+	auto* exporter = getExporter(renderer);
+
+	GaussianSplatDataPtr gs = std::make_shared<GaussianSplatData>(gsData);
+	exporter->exportGaussianSplats(gs, asyncExport);
+}
+
+
+void exportInstancer(uintptr_t renderer, const PyInstancerData& instancerData)
 {
 	auto* exporter = getExporter(renderer);
 
@@ -801,21 +853,21 @@ void exportInstancer(const nb::object& renderer, const nb::object& instancerData
 
 // Clear all data in V-Ray up to the specified frame. Use this to implement a sliding
 // export window when exporting animations frame by frame.
-void clearFrameData(const nb::object& renderer, float upToTime)
+void clearFrameData(uintptr_t renderer, float upToTime)
 {
 	auto* exporter = getExporter(renderer);
 	exporter->clearFrameData(upToTime);
 }
 
 
-void finishExport(const nb::object& renderer, bool interactive)
+void finishExport(uintptr_t renderer, bool interactive)
 {
 	auto* exporter = getExporter(renderer);
 	exporter->finishExport(interactive);
 
 }
 
-void startExport(const nb::object& renderer, int threadCount)
+void startExport(uintptr_t renderer, int threadCount)
 {
 	auto* exporter = getExporter(renderer);
 	exporter->startExport(threadCount);
@@ -823,14 +875,14 @@ void startExport(const nb::object& renderer, int threadCount)
 }
 
 // Start collection of timing stats for export tasks
-void startStatsCollection(const nb::object& renderer)
+void startStatsCollection(uintptr_t renderer)
 {
 	auto* exporter = getExporter(renderer);
 	exporter->startStatsCollection();
 }
 
 // Finish collecting timing stats for export tasks and optionally print the collected stats
-void endStatsCollection(const nb::object& renderer, bool printStats, const std::string& title)
+void endStatsCollection(uintptr_t renderer, bool printStats, const std::string& title)
 {
 	auto* exporter = getExporter(renderer);
 	exporter->endStatsCollection(printStats, title);
@@ -838,7 +890,7 @@ void endStatsCollection(const nb::object& renderer, bool printStats, const std::
 
 // Currently, render sizes cannot be set reliably through the plugin system.
 // This method results in a call to VRayRenderer->setSenderSizes()
-void setRenderSizes(const nb::object& renderer, const nb::object& sizeData)
+void setRenderSizes(uintptr_t renderer, const PyRenderSizes& sizeData)
 {
 	auto* exporter = getExporter(renderer);
 	exporter->setRenderSizes(fromRenderSizes(sizeData));
@@ -847,17 +899,17 @@ void setRenderSizes(const nb::object& renderer, const nb::object& sizeData)
 
 // This method results in a call to VRayRenderer->setCameraName()
 // cameraName - the scene_name property of the active camera plugin
-void setCameraName(const nb::object& renderer, const nb::object& cameraName)
+void setCameraName(uintptr_t renderer, const std::string& cameraName)
 {
 	auto* exporter = getExporter(renderer);
-	exporter->setCameraName(nb::cast<std::string>(cameraName));
+	exporter->setCameraName(cameraName);
 }
 
 
 // Configure resumable rendering before a production render starts.
 // outputFileName - pass "" to let V-Ray derive the path from SettingsOutput.img_file
 // autosaveSeconds - interval for saving intermediate .vrprog files (0 = only at end)
-void setResumableRendering(const nb::object& renderer, bool enabled,
+void setResumableRendering(uintptr_t renderer, bool enabled,
 	const std::string& outputFileName, int autosaveSeconds, bool deleteOnSuccess)
 {
 	auto* exporter = getExporter(renderer);
@@ -865,7 +917,7 @@ void setResumableRendering(const nb::object& renderer, bool enabled,
 }
 
 
-void syncViewSettings(const nb::object& renderer, const ViewSettings& viewSettings)
+void syncViewSettings(uintptr_t renderer, const ViewSettings& viewSettings)
 {
 	auto* exporter = getExporter(renderer);
 	exporter->syncView(viewSettings);
@@ -873,13 +925,13 @@ void syncViewSettings(const nb::object& renderer, const ViewSettings& viewSettin
 
 
 // Export a .vrscene file through AppSDK
-int writeVrscene(const nb::object& renderer, const ExportSceneSettings& exportSettings)
+int writeVrscene(uintptr_t renderer, const ExportSceneSettings& exportSettings)
 {
 	auto* exporter = getExporter(renderer);
 	return exporter->writeVrscene(exportSettings);
 }
 
-std::pair<bool, std::string> exportProxyFile(const nb::object& renderer, const ProxyExportSettings& proxySettings)
+std::pair<bool, std::string> exportProxyFile(uintptr_t renderer, const ProxyExportSettings& proxySettings)
 {
 	auto* exporter = getExporter(renderer);
 	nb::gil_scoped_release noGIL;
@@ -912,7 +964,7 @@ nb::list getOslScriptParameters([[maybe_unused]] const std::string& script)
 }
 
 
-nb::object getImageImpl(const nb::object& renderer, const std::string& renderPassName = "")
+nb::object getImageImpl(uintptr_t renderer, const std::string& renderPassName = "")
 {
 	auto* exporter = getExporter(renderer);
 	RenderImage image = renderPassName.empty() ? exporter->getImage() : exporter->getRenderPassImage(renderPassName);
@@ -943,21 +995,21 @@ nb::object getImageImpl(const nb::object& renderer, const std::string& renderPas
 
 
 // Get image of the composited render channel
-nb::object getImage(const nb::object& renderer)
+nb::object getImage(uintptr_t renderer)
 {
 	return getImageImpl(renderer);
 }
 
 
 // Get the image for a specific render pass
-nb::object getRenderPassImage(const nb::object& renderer, const std::string& passName)
+nb::object getRenderPassImage(uintptr_t renderer, const std::string& passName)
 {
 	return getImageImpl(renderer, passName);
 }
 
 
 // Gets current status update message from the rendering engine
-std::string getEngineUpdateMessage(const nb::object& renderer)
+std::string getEngineUpdateMessage(uintptr_t renderer)
 {
 	auto *exporter = getExporter(renderer);
 
@@ -965,7 +1017,7 @@ std::string getEngineUpdateMessage(const nb::object& renderer)
 }
 
 // Returns true if the final image has been sent
-bool isRenderReady(const nb::object& renderer)
+bool isRenderReady(uintptr_t renderer)
 {
 	auto *exporter = getExporter(renderer);
 
@@ -973,8 +1025,16 @@ bool isRenderReady(const nb::object& renderer)
 }
 
 
+// Sets the Blender RenderEngine (engine.as_pointer()) to tag for redraw when a new image arrives. Pass 0 before the
+// engine is freed.
+void setRedrawEngine(uintptr_t renderer, uintptr_t engine)
+{
+	getExporter(renderer)->setRedrawEngine(engine);
+}
+
+
 // Checks if there is an updated image for drawing
-bool imageWasUpdated(const nb::object& renderer)
+bool imageWasUpdated(uintptr_t renderer)
 {
 	auto *exporter = getExporter(renderer);
 
@@ -984,7 +1044,7 @@ bool imageWasUpdated(const nb::object& renderer)
 /// Sample a texture plugin over [0,1)^2 UV space on the server, via AppSDK UVTextureSampler.
 /// The result reaches 'callback' asynchronously as a float32 (height, width, 4) ndarray, or None
 /// on failure. The callback may be invoked from a non-main thread.
-void sampleTexture(const nb::object& renderer, const std::string& pluginName, int width, int height, nb::callable callback)
+void sampleTexture(uintptr_t renderer, const std::string& pluginName, int width, int height, nb::callable callback)
 {
 	auto* exporter = getExporter(renderer);
 	// No gil_scoped_release here - the callable copy below needs the GIL.
@@ -993,7 +1053,7 @@ void sampleTexture(const nb::object& renderer, const std::string& pluginName, in
 
 /// Load a .vrscene into a renderer server-side, via VRayRenderer::load. Asynchronous and
 /// unacknowledged - the server only logs a failure.
-void loadScene(const nb::object& renderer, const std::string& fileName)
+void loadScene(uintptr_t renderer, const std::string& fileName)
 {
 	auto* exporter = getExporter(renderer);
 	nb::gil_scoped_release release;
@@ -1130,7 +1190,7 @@ void scatterPreviewStop()
 
 
 /// Ask the server to compute the preview transforms of an already-built GeomScatter plugin.
-void requestScatterPreview(const nb::object& renderer, int requestId, const std::string& scatterPluginName, double time)
+void requestScatterPreview(uintptr_t renderer, int requestId, const std::string& scatterPluginName, double time)
 {
 	auto* exporter = getExporter(renderer);
 	proto::MsgScatterPreviewRequest request;
@@ -1142,7 +1202,7 @@ void requestScatterPreview(const nb::object& renderer, int requestId, const std:
 
 
 /// Drop a queued preview request (a running computation still finishes but is discarded).
-void cancelScatterPreview(const nb::object& renderer, int requestId)
+void cancelScatterPreview(uintptr_t renderer, int requestId)
 {
 	auto* exporter = getExporter(renderer);
 	exporter->getPluginExporter()->sendPluginMsg(serializeMessage(proto::MsgScatterPreviewCancel{requestId}));
@@ -1173,7 +1233,7 @@ void scatterPreviewReleaseResult(int requestId)
 
 /// Ask the server to read a Chaos Scatter preset config (.mbc) and reply with the parameters of
 /// the GeomScatter plugin it fills. unitRescale converts preset units (metres) to scene units.
-void requestScatterPreset(const nb::object& renderer, int requestId, const std::string& filePath, double unitRescale)
+void requestScatterPreset(uintptr_t renderer, int requestId, const std::string& filePath, double unitRescale)
 {
 	auto* exporter = getExporter(renderer);
 	proto::MsgScatterPresetRequest request;
@@ -1231,14 +1291,14 @@ void encodeScannedParameters(int materialId, const std::string& nodeName, const 
 
 /// Sets callaback executed when rendering gets stopped or aborted
 /// Sets callback executed when a rendered frame is complete
-void setImageReadyCallback(const nb::object& renderer, nb::callable imageReadyCallback)
+void setImageReadyCallback(uintptr_t renderer, nb::callable imageReadyCallback)
 {
 	SceneExporter* exporter = getExporter(renderer);
 	vassert(exporter);
 	return exporter->setImageReadyCallback(std::move(imageReadyCallback));
 }
 
-void setRenderStoppedCallback(const nb::object& renderer, nb::callable renderStoppedCallback)
+void setRenderStoppedCallback(uintptr_t renderer, nb::callable renderStoppedCallback)
 {
 	auto *exporter = getExporter(renderer);
 
@@ -1260,7 +1320,7 @@ void setZmqServerAbortCallback(nb::callable zmqServerAbortCallback)
 }
 
 /// Sets callback executed when rendering procedure is reporting progress
-float getRenderProgress(const nb::object& renderer)
+float getRenderProgress(uintptr_t renderer)
 {
 	return getExporter(renderer)->getRenderProgress();
 }
@@ -1313,6 +1373,14 @@ void setVfbRenderRegionChangedCallback(nb::callable callback)
 	ZmqServer::get().setPythonCallback("vfbRenderRegionChanged", std::move(callback));
 }
 
+/// Sets callback executed when the user picks an entry from the VFB camera-selection dropdown.
+/// The callback receives (itemId, sourceButton): itemId is the index into the items list set
+/// via setVfbCameraSelectionItems, sourceButton is the VFBSourceButton that opened the popup.
+void setVfbCameraSelectedCallback(nb::callable callback)
+{
+	ZmqServer::get().setPythonCallback("vfbCameraSelected", std::move(callback));
+}
+
 /// Updating VFB layers
 void setVfbLayers(const std::string& vfbLayers)
 {
@@ -1326,20 +1394,20 @@ void logVfbMessage(const int level, const std::string& message)
 }
 
 
-void requestRenderChannel(const nb::object& renderer, int channelType,
+void requestRenderChannel(uintptr_t renderer, int channelType,
                           const std::string& pluginInstanceName, int subIndex)
 {
 	getExporter(renderer)->requestRenderChannel(channelType, pluginInstanceName, subIndex);
 }
 
 
-void setElementPasses(const nb::object& renderer, const nb::list& passes)
+void setElementPasses(uintptr_t renderer, const nb::list& passes)
 {
 	getExporter(renderer)->setElementPasses(passes);
 }
 
 
-std::string getMetadata(const nb::object& renderer, const std::string& key)
+std::string getMetadata(uintptr_t renderer, const std::string& key)
 {
 	return getExporter(renderer)->getMetadata(key);
 }
@@ -1347,7 +1415,7 @@ std::string getMetadata(const nb::object& renderer, const std::string& key)
 
 /// The plugin property values V-Ray wrote during the last finished frame, as a list of
 /// (pluginName, propertyName, value) tuples. Empty until a frame has completed.
-nb::list getPluginPropertyValues(const nb::object& renderer)
+nb::list getPluginPropertyValues(uintptr_t renderer)
 {
 	return Interop::pluginPropertyValuesToPython(getExporter(renderer)->getPluginPropertyValues());
 }
@@ -1355,7 +1423,7 @@ nb::list getPluginPropertyValues(const nb::object& renderer)
 
 // Start production rendering session. imageToBlender=false suppresses pixel transfer
 // for the whole render - pass renderResultPtr=0 and onImageUpdated=None alongside it.
-void renderStart(const nb::object& renderer, size_t renderResultPtr, nb::object onImageUpdated, bool imageToBlender)
+void renderStart(uintptr_t renderer, size_t renderResultPtr, nb::object onImageUpdated, bool imageToBlender)
 {
 	auto* exporter = getExporter(renderer);
 
@@ -1366,28 +1434,49 @@ void renderStart(const nb::object& renderer, size_t renderResultPtr, nb::object 
 
 
 // End production rendering session
-void renderEnd(const nb::object& renderer)
+void renderEnd(uintptr_t renderer)
 {
 	getExporter(renderer)->renderEnd();
 }
 
 
+// Stop the interactive render for a restart, keeping the scene
+void restartBegin(uintptr_t renderer)
+{
+	getExporter(renderer)->restartBegin();
+}
+
+
+// Start the interactive render stopped by restartBegin()
+void restartEnd(uintptr_t renderer)
+{
+	getExporter(renderer)->restartEnd();
+}
+
+
+// Select the render element shown in the viewport by channel name, an empty name shows the Combined image
+void setViewportRenderElement(uintptr_t renderer, const std::string& name, bool rawData)
+{
+	getExporter(renderer)->setViewportRenderElement(name, rawData);
+}
+
+
 /// Send request for rendering the current frame to the server.
-void renderFrame(const nb::object& renderer)
+void renderFrame(uintptr_t renderer)
 {
 	getExporter(renderer)->renderFrame();
 }
 
 
 // Set curent frame in VRay renderer
-void setRenderFrame(const nb::object& renderer, float frame)
+void setRenderFrame(uintptr_t renderer, float frame)
 {
 	auto* exporter = getExporter(renderer);
 	exporter->setRenderFrame(frame);
 }
 
 // Starting an render sequence
-void renderSequenceStart(const nb::object& renderer, const nb::object& sequence)
+void renderSequenceStart(uintptr_t renderer, const PySequenceOf<int>& sequence)
 {
 	auto *exporter = getExporter(renderer);
 	std::vector<int> vec = toVector<int>(sequence);
@@ -1397,44 +1486,44 @@ void renderSequenceStart(const nb::object& renderer, const nb::object& sequence)
 
 
 // Checks if there is an active render job
-bool renderJobIsRunning(const nb::object& renderer)
+bool renderJobIsRunning(uintptr_t renderer)
 {
 	return getExporter(renderer)->isRendering();
 }
 
 
 // Checks if there is an active vrscene export job
-bool exportJobIsRunning(const nb::object& renderer)
+bool exportJobIsRunning(uintptr_t renderer)
 {
 	return getExporter(renderer)->vrsceneExportRunning();
 }
 
 // (success, error message) of the last vrscene export job, once exportJobIsRunning() is false
-std::pair<bool, std::string> getExportJobResult(const nb::object& renderer)
+std::pair<bool, std::string> getExportJobResult(uintptr_t renderer)
 {
 	return getExporter(renderer)->getVrsceneExportResult();
 }
 
 // Returns the number of the last rendered frame
-int getLastRenderedFrame(const nb::object& renderer)
+int getLastRenderedFrame(uintptr_t renderer)
 {
 	return getExporter(renderer)->lastRenderedFrame();
 }
 
 #ifdef WITH_PROFILING
-uint64_t getReceivedImagesCount(const nb::object& renderer)
+uint64_t getReceivedImagesCount(uintptr_t renderer)
 {
 	return getExporter(renderer)->getReceivedImagesCount();
 }
 #endif
 
-void continueRenderSequence(const nb::object& renderer)
+void continueRenderSequence(uintptr_t renderer)
 {
 	getExporter(renderer)->continueRenderSequence();
 }
 
 // Aborts the rendering
-void abortRender(const nb::object& renderer)
+void abortRender(uintptr_t renderer)
 {
 	getExporter(renderer)->abortRender();
 }
@@ -1478,6 +1567,13 @@ void setSwitchLicenseToCommunityCallback(nb::callable callback)
 	ZmqServer::get().setPythonCallback("switchLicenseToCommunity", std::move(callback));
 }
 
+// Set the callback receiving the user's answer to a dialog opened with showUserDialog().
+// @param callback - called with the answer as a JSON string
+void setUserDialogResultCallback(nb::callable callback)
+{
+	ZmqServer::get().setPythonCallback("userDialogResult", std::move(callback));
+}
+
 void setVRayStatusCallback(nb::callable callback)
 {
 	ZmqServer::get().setPythonCallback("vrayStatus", std::move(callback));
@@ -1493,7 +1589,7 @@ NB_MODULE(VRayBlenderLib, m)
 	m.def(FUN(isRunning));
 	m.def(FUN(hasLicense));
 
-	m.def(FUN(getMainRenderer),         nb::arg("settings"));
+	m.def(FUN(getMainRenderer),         nb::arg("settings"), nb::arg("renderJob"));
 	m.def(FUN(releaseMainRenderer),     nb::arg("renderer"));
 	m.def(FUN(discardMainRenderer),     nb::arg("renderer"));
 	m.def(FUN(createPreviewRenderer),   nb::arg("settings"));
@@ -1567,6 +1663,7 @@ NB_MODULE(VRayBlenderLib, m)
 	m.def(FUN(openVerasWithVfbImage));
 	m.def(FUN(setVfbRenderRegion), nb::arg("x"), nb::arg("y"), nb::arg("width"), nb::arg("height"), nb::arg("imgWidth"), nb::arg("imgHeight"), nb::arg("enabled"));
 	m.def(FUN(setVisualDebuggerEnabled),     nb::arg("enable"));
+	m.def(FUN(setVfbCameraSelectionItems),   nb::arg("items"));
 	m.def(FUN(setVfbOnTop),                  nb::arg("alwaysOnTop"));
 	m.def(FUN(showUserDialog),               nb::arg("json"));
 	m.def(FUN(setTelemetryState),            nb::arg("anonymousState_a"), nb::arg("personalizedState"));
@@ -1583,6 +1680,7 @@ NB_MODULE(VRayBlenderLib, m)
 	m.def(FUN(setAutoUpdateChangedCallback), nb::arg("autoUpdateChangedCallback"));
 	m.def(FUN(setAppUpdateRequestedCallback), nb::arg("appUpdateRequestedCallback"));
 	m.def(FUN(setSwitchLicenseToCommunityCallback), nb::arg("switchLicenseToCommunityCallback"));
+	m.def(FUN(setUserDialogResultCallback),  nb::arg("userDialogResultCallback"));
 	m.def(FUN(setVRayStatusCallback), nb::arg("vrayStatusCallback"));
 
 	m.def(FUN(setVfbLayersUpdateCallback),   nb::arg("vfbLayersUpdateCallback"));
@@ -1591,6 +1689,7 @@ NB_MODULE(VRayBlenderLib, m)
 	m.def(FUN(setAddRenderElementToSceneCallback), nb::arg("addRenderElementCallback"));
 	m.def(FUN(setVfbShowMessagesWindowCallback), nb::arg("vfbShowMessagesWindowCallback"));
 	m.def(FUN(setVfbRenderRegionChangedCallback), nb::arg("vfbRenderRegionChangedCallback"));
+	m.def(FUN(setVfbCameraSelectedCallback), nb::arg("vfbCameraSelectedCallback"));
 	m.def(FUN(setVfbLayers),                 nb::arg("vfbLayers"));
 	m.def(FUN(logVfbMessage),                nb::arg("level"), nb::arg("message"));
 
@@ -1607,6 +1706,7 @@ NB_MODULE(VRayBlenderLib, m)
 	m.def(FUN(pluginUpdateIntList),    nb::arg("renderer"), nb::arg("pluginName"), nb::arg("attrName"), nb::arg("list"), nb::arg("animatable") = true);
 	m.def(FUN(pluginUpdateFloatList),  nb::arg("renderer"), nb::arg("pluginName"), nb::arg("attrName"), nb::arg("list"), nb::arg("animatable") = true);
 	m.def(FUN(pluginUpdateVectorList), nb::arg("renderer"), nb::arg("pluginName"), nb::arg("attrName"), nb::arg("floats"), nb::arg("animatable") = true);
+	m.def(FUN(pluginUpdatePackedVolume), nb::arg("renderer"), nb::arg("pluginName"), nb::arg("packedFile"));
 	m.def(FUN(pluginUpdatePluginList), nb::arg("renderer"), nb::arg("pluginName"), nb::arg("attrName"), nb::arg("list"), nb::arg("animatable") = true);
 	m.def(FUN(pluginUpdateMatrix),     nb::arg("renderer"), nb::arg("pluginName"), nb::arg("attrName"), nb::arg("mat"),  nb::arg("animatable") = true);
 	m.def(FUN(pluginUpdateTransform));
@@ -1618,6 +1718,7 @@ NB_MODULE(VRayBlenderLib, m)
 	m.def(FUN(exportGeometry),         nb::arg("renderer"), nb::arg("meshData"), nb::arg("asyncExport"));
 	m.def(FUN(exportHair),             nb::arg("renderer"), nb::arg("hairData"));
 	m.def(FUN(exportPointCloud),       nb::arg("renderer"), nb::arg("pcData"), nb::arg("asyncExport"));
+	m.def(FUN(exportGaussianSplats),   nb::arg("renderer"), nb::arg("gsData"), nb::arg("asyncExport"));
 	m.def(FUN(exportSmoke),            nb::arg("renderer"), nb::arg("smokeData"));
 	m.def(FUN(exportInstancer),        nb::arg("renderer"), nb::arg("instancerData"));
 	m.def(FUN(clearFrameData),         nb::arg("renderer"), nb::arg("upToTime"));
@@ -1645,6 +1746,7 @@ NB_MODULE(VRayBlenderLib, m)
 	m.def(FUN(getEngineUpdateMessage), nb::arg("renderer"));
 	m.def(FUN(isRenderReady),          nb::arg("renderer"));
 	m.def(FUN(imageWasUpdated),        nb::arg("renderer"));
+	m.def(FUN(setRedrawEngine),        nb::arg("renderer"), nb::arg("engine"));
 
 	m.def(FUN(requestRenderChannel),   nb::arg("renderer"), nb::arg("channelType"),
 	                                   nb::arg("pluginInstanceName") = std::string(),
@@ -1654,6 +1756,9 @@ NB_MODULE(VRayBlenderLib, m)
 	m.def(FUN(getPluginPropertyValues), nb::arg("renderer"));
 	m.def(FUN(renderStart),            nb::arg("renderer"), nb::arg("renderResult"), nb::arg("onImageUpdated").none(), nb::arg("imageToBlender") = true);
 	m.def(FUN(renderEnd),              nb::arg("renderer"));
+	m.def(FUN(restartBegin),           nb::arg("renderer"));
+	m.def(FUN(restartEnd),             nb::arg("renderer"));
+	m.def(FUN(setViewportRenderElement), nb::arg("renderer"), nb::arg("name"), nb::arg("rawData"));
 	m.def(FUN(renderFrame),            nb::arg("renderer"));
 	m.def(FUN(setRenderFrame),         nb::arg("renderer"), nb::arg("frame"));
 	m.def(FUN(renderSequenceStart),    nb::arg("renderer"), nb::arg("sequence"));
@@ -1727,6 +1832,7 @@ NB_MODULE(VRayBlenderLib, m)
 		.ADD_RW_PROPERTY(ZmqServerArgs, port)
 		.ADD_RW_PROPERTY(ZmqServerArgs, logLevel)
 		.ADD_RW_PROPERTY(ZmqServerArgs, enableQtLogs)
+		.ADD_RW_PROPERTY(ZmqServerArgs, enableCosmosEnmesh)
 		.ADD_RW_PROPERTY(ZmqServerArgs, headlessMode)
 		.ADD_RW_PROPERTY(ZmqServerArgs, noHeartbeat)
 		.ADD_RW_PROPERTY(ZmqServerArgs, blenderPID)

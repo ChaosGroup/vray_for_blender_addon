@@ -1,6 +1,6 @@
 
 {
-    "Desciption" : "FilterGaussian",
+    "Description" : "FilterGaussian",
     "ID" : "FilterGaussian",
     "Name" : "Filter Gaussian",
     "Parameters" : 

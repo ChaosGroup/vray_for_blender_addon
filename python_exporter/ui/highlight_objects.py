@@ -198,7 +198,7 @@ class VRAY_OT_highlight_objects(VRayOperatorBase):
             # Another highlight took over and already cleared this one's draw handler
             return {'CANCELLED'}
 
-        if event.type == 'ESC':
+        if event.value == 'PRESS' and event.type == 'ESC':
             self._finish()
             return {'CANCELLED'}
 

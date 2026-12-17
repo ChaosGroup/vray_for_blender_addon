@@ -5,7 +5,7 @@
 import bpy
 
 from vray_blender import debug
-from vray_blender.exporting.tools import getFarNodeLink, getLinkedFromSocket
+from vray_blender.exporting.tools import getLinkedFromSocket
 from vray_blender.exporting.plugin_tracker import getObjTrackId
 from vray_blender.lib import export_utils, plugin_utils
 from vray_blender.lib.defs import AttrPlugin, ExporterContext, PluginDesc
@@ -72,8 +72,13 @@ def exportCustom(ctx: ExporterContext, pluginDesc: PluginDesc):
             })
 
             if lightObj := ctx.objectContext.get():
-                if userAttributes := lightObj.vray.UserAttributes.getAsString():
-                    pluginDesc.setAttribute('user_attributes', userAttributes)
+                # The mesh object's user attributes and object color carry over, except those the light sets
+                # itself. Set even when empty, as the plugin desc is shared by all meshes.
+                lightUA = lightObj.vray.UserAttributes
+                lightNames = {item.name for item in lightUA.user_attributes if item.use}
+                meshAttrs = meshObj.vray.UserAttributes.getAsString(ctx.referencedUserAttrNames, lightNames)
+                lightAttrs = lightUA.getAsString()
+                pluginDesc.setAttribute('user_attributes', ";".join(filter(None, (meshAttrs, lightAttrs))))
             else:
                 debug.printError(f"LightMesh {baseName} has no object context set. User attributes not exported.")
 

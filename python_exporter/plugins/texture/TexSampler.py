@@ -40,6 +40,9 @@ class VRAY_OT_node_texsampler_sockets(VRayOperatorBase):
 
 
 def onUpdateInternalSampler(propGroup, context, attrName):
+    # Copying a node writes the empty default back, which names no sampler.
+    if not propGroup.internal_sampler:
+        return
     node = getNodeOfPropGroup(propGroup)
     outSock = getOutputSocketByAttr(node, propGroup.internal_sampler)
     outSock.hide = False
@@ -62,10 +65,13 @@ def nodeDraw(context, layout, node):
 
 def widgetDrawUVSetName(context: bpy.types.Context, layout: bpy.types.UILayout, propGroup: bpy.types.PropertyGroup, widgetAttr):
     attrName = widgetAttr['name']
+    label = widgetAttr.get('label', attrName)
 
-    if obj := context.active_object:
-        layout.prop_search(propGroup, 'uv_set_name', obj.data, 'uv_layers',
-                           icon='GROUP_UVS', text=widgetAttr.get('label', attrName))
+    # Only a mesh has UV maps to pick from, e.g. not the light whose node tree this may be in.
+    if (obj := context.active_object) and obj.type == 'MESH':
+        layout.prop_search(propGroup, 'uv_set_name', obj.data, 'uv_layers', icon='GROUP_UVS', text=label)
+    else:
+        layout.prop(propGroup, 'uv_set_name', icon='GROUP_UVS', text=label)
 
 
 def getRegClasses():

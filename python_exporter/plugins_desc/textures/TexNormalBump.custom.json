@@ -20,6 +20,7 @@
         {
             "attr": "additional_bump_type",
             "type": "ENUM",
+            "default": "0",
             "items": [
                 [ "0", "Bump Map", "Bump Map" ],
                 [ "5", "From Texture Bump Output", "From Texture Bump Output" ]

@@ -61,11 +61,9 @@ def ensureRunning():
 
 def _getRegClasses():
     from vray_blender.engine.render_engine import VRayRenderEngine
-    from vray_blender.engine.draw_scheduler import VRay_OT_draw_viewport_timer
 
     return (
         VRayRenderEngine,
-        VRay_OT_draw_viewport_timer,
     )
 
 def resetActiveIprRendering():
@@ -86,10 +84,10 @@ def waitForRenderStop(renderer) -> bool:
         time.sleep(0.01)
     return True
 
-def resetViewportIprRendering():
+def restartViewportIprRendering():
     from vray_blender.engine.renderer_ipr_viewport import VRayRendererIprViewport
 
-    VRayRendererIprViewport.reset()
+    VRayRendererIprViewport.requestRestart()
 
 
 def forceCompositorRefresh():
@@ -102,6 +100,30 @@ def forceCompositorRefresh():
     if viewLayer is None:
         return
     viewLayer.use_pass_normal = not viewLayer.use_pass_normal
+
+def syncImageSaveFlag(scene: bpy.types.Scene):
+    """ Let Blender write the render output only when the scene asks for it. Otherwise a Blender-driven
+        animation, which also runs when the compositor writes files of its own, would save Blender's image
+        next to V-Ray's.
+
+        Blender reads bl_use_image_save only when the engine class is registered, so the
+        class is registered again whenever the value has to change. Unregistering stops the
+        renders that use the engine, e.g. a rendered viewport.
+    """
+    from vray_blender.engine.render_engine import VRayRenderEngine
+    from vray_blender.engine.renderer_prod import VRayRendererProd
+
+    if VRayRendererProd.isActive():
+        return
+
+    useImageSave = scene.vray.Exporter.useBlenderOutput()
+    if VRayRenderEngine.bl_use_image_save == useImageSave:
+        return
+
+    bpy.utils.unregister_class(VRayRenderEngine)
+    VRayRenderEngine.bl_use_image_save = useImageSave
+    bpy.utils.register_class(VRayRenderEngine)
+
 
 def register():
     import atexit

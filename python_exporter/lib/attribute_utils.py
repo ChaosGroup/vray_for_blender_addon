@@ -9,13 +9,14 @@ import math
 import mathutils
 
 from vray_blender import debug
-from vray_blender.exporting.tools import GEOMETRY_OBJECT_TYPES, tupleTo4x4MatrixLayout, matrixLayoutToMatrix
 from vray_blender.lib.attribute_types import TypeToProp, SkippedTypes
 from vray_blender.lib.blender_utils import getCmToSceneUnitsMultiplier, getMetersToSceneUnitsMultiplier, getShadowAttrName
+from vray_blender.lib.blender_utils import GEOMETRY_OBJECT_TYPES
+from vray_blender.lib.matrix_utils import tupleTo4x4MatrixLayout, matrixLayoutToMatrix, fill3x3Transposed
 from vray_blender.lib.plugin_utils import CROSS_DEPENDENCIES, TEMPLATE_ATTRIBUTES
+from vray_blender.lib.sys_utils import getCELimitedFeatureMsg
 from vray_blender.nodes.tools import getLinkInfo
 from vray_blender.bin import VRayBlenderLib as vray
-from vray_blender.ui.community_edition import getCELimitedFeatureMsg
 
 class AttributeContext:
     """ Context for single attribute generation """
@@ -28,6 +29,10 @@ class AttributeContext:
 
 
 def copyPropGroupValues(srcPropGroup, destPropGroup, pluginModule):
+    with ShowHiddenEnumItems():
+        _copyPropGroupValues(srcPropGroup, destPropGroup, pluginModule)
+
+def _copyPropGroupValues(srcPropGroup, destPropGroup, pluginModule):
     for a in pluginModule.Parameters:
         attrName, attrType = a['attr'], a['type']
         if attrType == 'TEMPLATE':
@@ -133,16 +138,25 @@ EXPLICIT_LENGTH_UNIT_FACTORS = {
 }
 
 
+def getValueConvFactor(attrDesc):
+    """ Return the factor from the V-Ray value of a property to its UI value, or None if there is none.
+
+        V-Ray takes most percentages as fractions, so a PERCENTAGE is shown 100 times larger,
+        unless 'value_conv_factor' says otherwise.
+    """
+    if (factor := attrDesc.get('options', {}).get('value_conv_factor')) is not None:
+        return factor
+
+    return 100.0 if attrDesc.get('subtype') == 'PERCENTAGE' else None
+
+
 def convertVRayValueToUI(attrDesc, value, doUnitsConversion=True):
     """ Convert property value from its V-Ray represenattion to its UI representation
         in Blender by applying a custom multiplier. This is necessary because for some
         of the predefined Blender UI subtypes, the measurement units do not coincide
         with those used in V-Ray.
     """
-    if attrDesc.get('subtype') == 'PERCENTAGE':
-        assert type(value) in (int, float)
-        return value * 100.0
-    elif multiplier := attrDesc.get('options', {}).get('value_conv_factor'):
+    if (multiplier := getValueConvFactor(attrDesc)) is not None:
         assert type(value) in (int, float)
         return value * multiplier
 
@@ -163,10 +177,7 @@ def convertUIValueToVRay(attrDesc, value):
     # Apply custom multiplier. This is necessary because for some
     # of the predefined Blender UI subtypes, the measurement units do not coincide
     # with those used in V-Ray.
-    if attrDesc.get('subtype') == 'PERCENTAGE':
-        assert type(value) in (int, float)
-        return value / 100.0
-    elif multiplier := attrDesc.get('options',{}).get('value_conv_factor'):
+    if (multiplier := getValueConvFactor(attrDesc)) is not None:
         assert type(value) in (int, float)
         return value / multiplier
 
@@ -199,14 +210,6 @@ def toAColor(value):
             return value[:]
 
     assert False, f"Invalid color vector size {len(value)}, should be 3 or 4."
-
-def fill3x3Transposed(m: mathutils.Matrix, columns):
-    """ Write V-Ray's three basis vectors into the 3x3 part of 'm'. They are columns and Blender indexes rows
-        first, so the assignment transposes. """
-    for c in range(3):
-        for r in range(3):
-            m[c][r] = float(columns[r][c])
-
 
 def attrValueToMatrix(value, applyScale: bool):
     """ Convert a TRANSFORM value from a plugin description to a mathutils.Matrix. A bare MATRIX (three columns, no
@@ -286,6 +289,7 @@ def generateAttribute(ctx: AttributeContext, attrDesc):
     setAttrOptions(attrArgs, attrDesc, ctx.pluginModule)
     setAttrUpdateCallback(attrArgs, attrDesc, ctx)
     _setAttrValueCallbacks(attrArgs, attrDesc, ctx.pluginModule)
+    setAttrSearch(attrArgs, attrDesc, ctx.pluginModule)
     _setAttrSize(attrArgs, attrDesc)
     _setAttrDefault(attrArgs, attrDesc, ctx.pluginModule)
 
@@ -460,7 +464,6 @@ def setAttrPrecision(attrArgs, attrDesc):
 def _setAttrDefault(attrArgs, attrDesc, pluginModule):
     import mathutils
 
-    attrName = attrDesc['attr']
     attrType = attrDesc['type']
 
     if vray.isCommunityEdition() and 'default_in_CE' in attrDesc:
@@ -486,13 +489,15 @@ def _setAttrDefault(attrArgs, attrDesc, pluginModule):
     elif attrType in ('VECTOR', 'VECTOR_TEXTURE'):
         v = attrDesc['default']
         attrArgs['default'] = mathutils.Vector(v[:])
-    elif attrType == 'ENUM':
-        if attrArgs['default'] not in [item[0] for item in attrDesc['items']]:
-            # Some of the default values read from the json description file are not correct because of
-            # omissions in VRay code. Log and set to a valid value
-            debug.printWarning(f"Default value {attrArgs['default']} for ENUM {pluginModule.ID}::{attrName} is invalid. Setting default to the first item of the enum")
-            attrArgs['default'] = attrDesc['items'][0][0]
 
+
+
+def getUIDefault(param):
+    """ A JSON parameter's 'default' ('default_in_CE' in Community Edition) in UI units, before the
+        conversion to a Blender type. The param must have a 'default'.
+    """
+    raw = param['default_in_CE'] if vray.isCommunityEdition() and 'default_in_CE' in param else param['default']
+    return convertVRayValueToUI(param, raw)
 
 
 def getBlenderDefault(param):
@@ -503,8 +508,7 @@ def getBlenderDefault(param):
     if 'default' not in param:
         return None
     attrType = param['type']
-    raw = param['default_in_CE'] if vray.isCommunityEdition() and 'default_in_CE' in param else param['default']
-    val = convertVRayValueToUI(param, raw)
+    val = getUIDefault(param)
     if attrType in ('COLOR', 'ACOLOR', 'TEXTURE', 'COLOR_TEXTURE', 'OUTPUT_TEXTURE'):
         return toColor(val)
     if attrType in ('VECTOR', 'VECTOR_TEXTURE'):
@@ -584,12 +588,13 @@ def setAttrLimits(attrArgs, attrDesc):
         # We allow usage of color values outside the [0, 1] interval. NOTE however that manually setting 
         # a value within the allowed limits but outside [0,1] will interfere with the normal operartion 
         # of the color picker.
-        attrArgs['min'] = 0.0
-        attrArgs['max'] = 1000.0
+        ui = attrDesc.get('ui', {})
+        attrArgs['min'] = ui.get('min', 0.0)
+        attrArgs['max'] = ui.get('max', 1000.0)
         # Be careful with the soft limits for colors as they apply to all inputs in the color picker control.
         # Setting them to an interval other than [0,1] will make the color picker act weird.
-        attrArgs['soft_min'] = 0.0
-        attrArgs['soft_max'] = 1.0
+        attrArgs['soft_min'] = ui.get('soft_min', 0.0)
+        attrArgs['soft_max'] = ui.get('soft_max', 1.0)
     elif attrType in {'INT', 'INT_TEXTURE', 'FLOAT', 'FLOAT_TEXTURE'}:
         ui = attrDesc.get('ui', defUi)
 
@@ -632,12 +637,11 @@ def setAttrOptions(attrArgs, attrDesc, pluginModule):
     if not attrDescOptions.get('visible', True):
         attrOptions.add('HIDDEN')
 
-    # In Blender 4.5 a new flag was added for FILE_PATH subtypes that has to be set to enable relative paths.
-    if bpy.app.version >= (4, 5, 0):
-        attrType = attrDesc['type']
-        subType = attrDesc.get("subtype", "")
-        if (attrType == 'STRING') and ('file_extensions' in attrDesc.get('ui', {}) or subType in ("FILE_PATH", "DIR_PATH")):
-            attrOptions.add('PATH_SUPPORTS_BLEND_RELATIVE')
+    # A flag has to be set for FILE_PATH subtypes to enable relative paths.
+    attrType = attrDesc['type']
+    subType = attrDesc.get("subtype", "")
+    if (attrType == 'STRING') and ('file_extensions' in attrDesc.get('ui', {}) or subType in ("FILE_PATH", "DIR_PATH")):
+        attrOptions.add('PATH_SUPPORTS_BLEND_RELATIVE')
 
     # Cross-dependencies - properties that depend on a scene object. The property
     # should receive updates when the referenced object changes.
@@ -684,6 +688,12 @@ def setAttrUpdateCallback(attrArgs, attrDesc, attrCtx: AttributeContext):
         if pollFunc := getattr(attrCtx.pluginModule, attrDesc['poll'], None):
             attrArgs['poll'] = pollFunc
 
+
+
+def setAttrSearch(attrArgs, attrDesc, pluginModule):
+    if fnSearch := attrDesc.get('search'):
+        from vray_blender.lib.sys_utils import importFunction
+        attrArgs['search'] = lambda s, context, editText: importFunction(fnSearch, pluginModule)(s, context, editText)
 
 
 def _setAttrValueCallbacks(attrArgs, attrDesc, pluginModule):
@@ -783,6 +793,44 @@ def _getValueWrapper(pluginModule, propGroup, attrName, fnSetName: str):
     return None
 
 
+_hiddenEnumItemsShown = False
+
+class ShowHiddenEnumItems:
+    """ Context manager for code that imports or copies values, so that it can set the enum items
+        'items_hidden_unless_set' leaves out of the UI.
+    """
+    def __enter__(self):
+        global _hiddenEnumItemsShown
+        self._originalState = _hiddenEnumItemsShown
+        _hiddenEnumItemsShown = True
+        return self
+
+    def __exit__(self, type, value, traceback):
+        global _hiddenEnumItemsShown
+        _hiddenEnumItemsShown = self._originalState
+
+
+def _setHiddenItemsEnumAttribute(attrDesc, attrArgs, attrName, hiddenIds):
+    """ Use items that leave out 'hiddenIds' unless the property holds one of them, e.g. a value only assets
+        made in other applications set. Each item is numbered by its position, as Blender numbers a static
+        items list, so the stored values stay the same.
+    """
+    allItems = [(*item, '', i) for i, item in enumerate(attrDesc['items'])]
+    # A callable 'items' takes the default as the item's number.
+    defaultValue = next(item[4] for item in allItems if item[0] == attrArgs['default'])
+    attrArgs['default'] = defaultValue
+
+    # Blender reads the returned strings after the call, so they must stay referenced.
+    itemsCache = []
+    def itemsCallback(self, context):
+        selected = self.get(attrName, defaultValue)
+        itemsCache[:] = [item for item in allItems
+                         if _hiddenEnumItemsShown or item[0] not in hiddenIds or item[4] == selected]
+        return itemsCache
+
+    attrArgs['items'] = itemsCallback
+
+
 def _setEnumAttribute(attrDesc, attrArgs, attrName):
     """ Configure the 'items' (and, for CE-restricted enums, the value access)
         of an ENUM property.
@@ -795,6 +843,10 @@ def _setEnumAttribute(attrDesc, attrArgs, attrName):
         inject the (CE-aware) default value.
     """
     disabledIds = attrDesc.get('items_disabled_in_CE', [])
+
+    if hiddenIds := attrDesc.get('items_hidden_unless_set'):
+        _setHiddenItemsEnumAttribute(attrDesc, attrArgs, attrName, hiddenIds)
+        return
 
     if not disabledIds:
         # Static enum. JSON parser returns lists but EnumProperty expects tuples.

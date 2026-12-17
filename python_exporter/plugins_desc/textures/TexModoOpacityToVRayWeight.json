@@ -1,6 +1,6 @@
 
 {
-    "Desciption" : "TexModoOpacityToVRayWeight",
+    "Description" : "TexModoOpacityToVRayWeight",
     "ID" : "TexModoOpacityToVRayWeight",
     "Name" : "Modo Opacity To V Ray Weight",
     "Parameters" : 

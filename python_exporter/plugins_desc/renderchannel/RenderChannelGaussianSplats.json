@@ -1,6 +1,6 @@
 
 {
-    "Desciption" : "RenderChannelGaussianSplats",
+    "Description" : "RenderChannelGaussianSplats",
     "ID" : "RenderChannelGaussianSplats",
     "Name" : "Render Channel Gaussian Splats",
     "Parameters" : 

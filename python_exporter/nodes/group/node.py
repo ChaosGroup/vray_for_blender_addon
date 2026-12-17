@@ -4,7 +4,7 @@
 
 import bpy
 
-from vray_blender.exporting.tools import getFirstSocketLink
+from vray_blender.exporting.tools import getSourceLinkThroughReroutes, getTargetLinkThroughReroutes
 
 
 def wouldCreateCycle(parentTree, candidateTree):
@@ -139,26 +139,11 @@ def _resolveToVRaySocket(interfaceSock, isOutput):
     """
     if isOutput:
         for link in interfaceSock.links:
-            target = link.to_socket
-            node = link.to_node
-            while node.bl_idname == 'NodeReroute':
-                if not (link := getFirstSocketLink(node.outputs[0])):
-                    break
-                target = link.to_socket
-                node = link.to_node
-            if target.bl_idname.startswith('VRay'):
-                return target
+            if (target := getTargetLinkThroughReroutes(link)) and target.to_socket.bl_idname.startswith('VRay'):
+                return target.to_socket
     else:
-        for link in interfaceSock.links:
-            target = link.from_socket
-            node = link.from_node
-            while node.bl_idname == 'NodeReroute':
-                if not (link := getFirstSocketLink(node.inputs[0])):
-                    break
-                target = link.from_socket
-                node = link.from_node
-            if target.bl_idname.startswith('VRay'):
-                return target
+        if (source := getSourceLinkThroughReroutes(interfaceSock)) and source.from_socket.bl_idname.startswith('VRay'):
+            return source.from_socket
     return None
 
 

@@ -6,6 +6,8 @@
 
 #include <random>
 #include <string>
+#include <cstdlib>
+#include <filesystem>
 
 
 #include <zmq.hpp>
@@ -14,7 +16,49 @@
 
 namespace VrayZmqWrapper{
 
-static const int ZMQ_PROTOCOL_VERSION = 2052;
+static const int ZMQ_PROTOCOL_VERSION = 2055;
+
+// With VRAY_ZMQ_IPC set, Blender and the server talk over ipc:// (a Unix domain socket file)
+// instead of tcp://127.0.0.1. The file is named after the server PID, so both sides build the same
+// path without exchanging a port.
+//
+// Directory for the socket file, resolved once. It is UTF-8 because libzmq treats ipc paths as
+// UTF-8 on Windows. Both processes run as the same user with the same environment, so it matches
+// on both ends. Empty when the env var is not set, the temp dir cannot be resolved, or the socket
+// path would not fit in sockaddr_un::sun_path (104 bytes on macOS, 108 elsewhere). Both processes
+// then use tcp://.
+inline const std::string& ipcSocketDir() {
+	static const std::string dir = [] {
+		if (!std::getenv("VRAY_ZMQ_IPC")) {
+			return std::string();
+		}
+		std::error_code err;
+		const auto tmp = std::filesystem::temp_directory_path(err).generic_u8string();
+		std::string d(tmp.begin(), tmp.end());
+		if (!d.empty() && d.back() == '/') {
+			d.pop_back();
+		}
+		// Leave room for "/vrb" + a 10-digit PID + ".ipc" and the terminating NUL.
+		if (err || d.empty() || d.size() + 19 > 104) {
+			return std::string();
+		}
+		return d;
+	}();
+	return dir;
+}
+
+inline bool useIpcTransport() {
+	return !ipcSocketDir().empty();
+}
+
+// UTF-8 path of the socket file of the server with the given PID.
+inline std::string ipcPathForPid(long long pid) {
+	return ipcSocketDir() + "/vrb" + std::to_string(pid) + ".ipc";
+}
+
+inline std::string ipcEndpointForPid(long long pid) {
+	return "ipc://" + ipcPathForPid(pid);
+}
 
 static const int CONNECT_TIMEOUT		= 2000;	// ms
 static const int SOCKET_IO_TIMEOUT		= 100;  // ms
@@ -171,6 +215,7 @@ inline std::string Msg(TArgs&&... args) {
 
 // The ids of the memory mappings between the server and the host.
 // These should be the same in both client and server.
+// Kept short on purpose, macOS limits shared memory names to 31 chars.
 static const std::string SHARED_PORT_MAPPING_ID       = "endp";    // Listening endpoint info
 static const std::string SHARED_IMG_BUFFER_MAPPING_ID = "imgbuf";  // Image transfer buffer
 static const std::string SHARED_IMG_ID_MAPPING_ID     = "imgid"; // The ID of the image transfer buffer

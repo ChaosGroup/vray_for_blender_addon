@@ -1,6 +1,6 @@
 
 {
-    "Desciption" : "SphericalHarmonicsRenderer",
+    "Description" : "SphericalHarmonicsRenderer",
     "ID" : "SphericalHarmonicsRenderer",
     "Name" : "Spherical Harmonics Renderer",
     "Parameters" : 

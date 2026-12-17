@@ -2,17 +2,23 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-from vray_blender.exporting.plugin_tracker import TrackObj, TrackNode, getObjTrackId, getConnectedTrackIds, log as trackerLog
-from vray_blender.exporting.tools import *
-from vray_blender.exporting.node_export import *
+import bpy
+import mathutils
+
+from vray_blender.exporting.plugin_tracker import (TrackObj, TrackNode, getObjTrackId, getNodeTrackId,
+                                                   getConnectedTrackIds, log as trackerLog)
+from vray_blender.bin import VRayBlenderLib as vray
+from vray_blender.exporting.node_export import exportLinkedSocket, exportPluginWithStats, exportSocketLink
+from vray_blender.exporting.settings_export import SettingsExporter
+from vray_blender.exporting.tools import getFarNodeLink, getInputSocketByAttr, getInputSocketByName, isObjectOrphaned
+from vray_blender.lib.names import Names
 from vray_blender.lib import export_utils
 from vray_blender.lib.plugin_utils import updateValue, isGenAIDisabled
-from vray_blender.lib.defs import *
+from vray_blender import debug
+from vray_blender.lib.defs import AColor, AttrPlugin, ExporterBase, ExporterContext, NodeContext, PluginDesc
 from vray_blender.nodes.tools import isVrayNodeTree
 from vray_blender.nodes import utils as NodesUtils
 from vray_blender.nodes.customRenderChannelNodes import customRenderChannelNodesDesc
-
-import mathutils
 
 # Default color used in SettingsEnvironment plugin for background, gi, reflection and refraction
 DEFAULT_ENVIRONMENT_COLOR = mathutils.Color((0.0, 0.0, 0.0))
@@ -105,8 +111,123 @@ def _exportViewportDenoiser(nodeCtx: NodeContext):
     denoiserPluginName = Names.singletonPlugin("RenderChannelDenoiser")
     viewportDenoiserEngine = nodeCtx.scene.vray.Exporter.viewport_denoiser_engine
     pluginDesc = PluginDesc(denoiserPluginName, "RenderChannelDenoiser")
-    pluginDesc.setAttribute("enabled", True)
+    pluginDesc.setAttribute("enabled", nodeCtx.scene.vray.Exporter.viewport_denoiser_enabled)
     pluginDesc.setAttribute("engine", viewportDenoiserEngine)
+    export_utils.exportPlugin(nodeCtx.exporterCtx, pluginDesc)
+
+
+# Render passes the viewport can show instead of the Combined image: identifier -> (label, channel plugin type,
+# channel attributes, texture). The texture, (plugin type, output, attributes), feeds an Extra Tex channel.
+VIEWPORT_LIGHT_PASSES = {
+    'LIGHTING':            ("Lighting",            'RenderChannelColor', {'alias': 107}, None),
+    'RAW_LIGHTING':        ("Raw Lighting",        'RenderChannelColor', {'alias': 111}, None),
+    'GI':                  ("GI",                  'RenderChannelColor', {'alias': 108}, None),
+    'RAW_GI':              ("Raw GI",              'RenderChannelColor', {'alias': 110}, None),
+    'TOTAL_LIGHT':         ("Total Light",         'RenderChannelColor', {'alias': 129}, None),
+    'RAW_TOTAL_LIGHT':     ("Raw Total Light",     'RenderChannelColor', {'alias': 130}, None),
+    'REFLECTION':          ("Reflection",          'RenderChannelColor', {'alias': 102}, None),
+    'RAW_REFLECTION':      ("Raw Reflection",      'RenderChannelColor', {'alias': 119}, None),
+    'REFRACTION':          ("Refraction",          'RenderChannelColor', {'alias': 103}, None),
+    'RAW_REFRACTION':      ("Raw Refraction",      'RenderChannelColor', {'alias': 121}, None),
+    'SPECULAR':            ("Specular",            'RenderChannelColor', {'alias': 106}, None),
+    'SELF_ILLUMINATION':   ("Self-Illumination",   'RenderChannelColor', {'alias': 104}, None),
+    'SSS':                 ("SSS",                 'RenderChannelColor', {'alias': 133}, None),
+    'CAUSTICS':            ("Caustics",            'RenderChannelColor', {'alias': 109}, None),
+    'SHADOW':              ("Shadow",              'RenderChannelColor', {'alias': 105}, None),
+    'RAW_SHADOW':          ("Raw Shadow",          'RenderChannelColor', {'alias': 112}, None),
+    'BACKGROUND':          ("Background",          'RenderChannelColor', {'alias': 124}, None),
+    'ATMOSPHERE':          ("Atmospheric Effects", 'RenderChannelColor', {'alias': 100}, None),
+    'TOON_LIGHTING':       ("Toon Lighting",       'RenderChannelColor', {'alias': 180}, None),
+    'TOON_SPECULAR':       ("Toon Specular",       'RenderChannelColor', {'alias': 181}, None),
+}
+
+# Material and data passes are shown raw, without color corrections
+VIEWPORT_MATERIAL_PASSES = {
+    'DIFFUSE':             ("Diffuse Filter",          'RenderChannelColor',      {'alias': 101}, None),
+    'RAW_DIFFUSE':         ("Raw Diffuse Filter",      'RenderChannelColor',      {'alias': 150}, None),
+    'REFLECTION_FILTER':   ("Reflection Filter",       'RenderChannelColor',      {'alias': 118}, None),
+    'RAW_REFLECTION_FILTER': ("Raw Reflection Filter", 'RenderChannelColor',      {'alias': 151}, None),
+    'REFRACTION_FILTER':   ("Refraction Filter",       'RenderChannelColor',      {'alias': 120}, None),
+    'RAW_REFRACTION_FILTER': ("Raw Refraction Filter", 'RenderChannelColor',      {'alias': 152}, None),
+    'REFLECTION_GLOSS':    ("Reflection Glossiness",   'RenderChannelGlossiness', {'alias': 135}, None),
+    'REFLECTION_HI_GLOSS': ("Reflection Highlight Glossiness", 'RenderChannelGlossiness', {'alias': 136}, None),
+    'REFRACTION_GLOSS':    ("Refraction Glossiness",   'RenderChannelGlossiness', {'alias': 137}, None),
+    'REFLECTION_IOR':      ("Reflection IOR",          'RenderChannelColor',      {'alias': 140}, None),
+    'METALNESS':           ("Metalness",               'RenderChannelGlossiness', {'alias': 165}, None),
+    'COAT_FILTER':         ("Coat Filter",             'RenderChannelColor',      {'alias': 191}, None),
+    'COAT_GLOSS':          ("Coat Glossiness",         'RenderChannelGlossiness', {'alias': 192}, None),
+    'SHEEN_FILTER':        ("Sheen Filter",            'RenderChannelColor',      {'alias': 185}, None),
+    'SHEEN_GLOSS':         ("Sheen Glossiness",        'RenderChannelGlossiness', {'alias': 186}, None),
+}
+
+VIEWPORT_DATA_PASSES = {
+    'ZDEPTH':              ("Z-Depth",           'RenderChannelZDepth',
+                            {'depth_raw': True, 'depth_black': 0.0, 'depth_white': 1.0, 'depth_clamp': False}, None),
+    'NORMALS':             ("Normals",           'RenderChannelNormals', {}, None),
+    'BUMP_NORMALS':        ("Bump Normals",      'RenderChannelBumpNormals', {}, None),
+    'POSITION':            ("Position",          'RenderChannelExtraTex', {'force_32_bit_output': True},
+                            ('TexSampler', 'point', {})),
+    'UV':                  ("UV",                'RenderChannelExtraTex', {}, ('TexSampler', 'uvCoord', {'uv_index': 0})),
+    'AO':                  ("Ambient Occlusion", 'RenderChannelExtraTex', {}, ('TexDirt', '', {})),
+    'OBJECT_ID':           ("Object ID",         'RenderChannelNodeID', {}, None),
+    'RENDER_ID':           ("Render ID",         'RenderChannelRenderID', {}, None),
+    'MATERIAL_ID':         ("Material ID",       'RenderChannelColor', {'alias': 115, 'consider_for_aa': False}, None),
+    'SAMPLE_RATE':         ("Sample Rate",       'RenderChannelColor', {'alias': 132}, None),
+}
+
+
+def getViewportRenderPass(exporterCtx: ExporterContext) -> str:
+    return exporterCtx.uiRegionContext.view3d.shading.vray.render_pass
+
+
+def getViewportRenderElement(renderPass: str) -> tuple[str, bool]:
+    """ Return the channel name of a viewport render pass and whether it is read raw. "" is the Combined image. """
+    if renderPass in VIEWPORT_LIGHT_PASSES:
+        return VIEWPORT_LIGHT_PASSES[renderPass][0], False
+    if desc := VIEWPORT_MATERIAL_PASSES.get(renderPass) or VIEWPORT_DATA_PASSES.get(renderPass):
+        return desc[0], True
+    return "", False
+
+
+def _getViewportRenderPassDesc(renderPass: str):
+    return VIEWPORT_LIGHT_PASSES.get(renderPass) or VIEWPORT_MATERIAL_PASSES.get(renderPass) or VIEWPORT_DATA_PASSES[renderPass]
+
+
+def removeViewportRenderPass(exporterCtx: ExporterContext, renderPass: str):
+    """ Remove the plugins of a viewport render pass and restore the undersampling it turned off. """
+    if renderPass == 'COMBINED':
+        return
+    texture = _getViewportRenderPassDesc(renderPass)[3]
+    vray.pluginRemove(exporterCtx.renderer, Names.singletonPlugin(f"ViewportRenderPass_{renderPass}"))
+    if texture:
+        vray.pluginRemove(exporterCtx.renderer, Names.singletonPlugin(f"ViewportRenderPassTex_{renderPass}"))
+        if texture[0] == 'TexSampler':
+            vray.pluginRemove(exporterCtx.renderer, Names.singletonPlugin(f"ViewportRenderPassToColor_{renderPass}"))
+    SettingsExporter(exporterCtx).exportPlugin('SettingsRTEngine')
+
+
+def _exportViewportRenderPass(nodeCtx: NodeContext, renderPass: str):
+    label, pluginType, attrs, texture = _getViewportRenderPassDesc(renderPass)
+    updateValue(nodeCtx.exporterCtx.renderer, Names.singletonPlugin('SettingsRTEngine'), 'undersampling', 0)
+
+    pluginDesc = PluginDesc(Names.singletonPlugin(f"ViewportRenderPass_{renderPass}"), pluginType)
+    pluginDesc.setAttribute("name", label)
+    for attr, value in attrs.items():
+        pluginDesc.setAttribute(attr, value)
+
+    if texture:
+        texType, texOutput, texAttrs = texture
+        texDesc = PluginDesc(Names.singletonPlugin(f"ViewportRenderPassTex_{renderPass}"), texType)
+        for attr, value in texAttrs.items():
+            texDesc.setAttribute(attr, value)
+        texPlugin = export_utils.exportPlugin(nodeCtx.exporterCtx, texDesc)
+        texmap = AttrPlugin(texPlugin.name, texOutput)
+        if texType == 'TexSampler':
+            toColorDesc = PluginDesc(Names.singletonPlugin(f"ViewportRenderPassToColor_{renderPass}"), 'TexVectorToColor')
+            toColorDesc.setAttribute("input", texmap)
+            texmap = export_utils.exportPlugin(nodeCtx.exporterCtx, toColorDesc)
+        pluginDesc.setAttribute("texmap", texmap)
+
     export_utils.exportPlugin(nodeCtx.exporterCtx, pluginDesc)
 
 
@@ -118,7 +239,7 @@ def _exportGreasePencilDepthChannel(nodeCtx: NodeContext):
     """
     from vray_blender.engine.render_elements import GPENCIL_DEPTH_CHANNEL_NAME
     from vray_blender.lib.plugin_utils import createPlugin
-    from vray_blender.lib.sys_utils import isGPUEngine
+    from vray_blender.lib.engine_utils import isGPUEngine
 
     exporterCtx = nodeCtx.exporterCtx
     if not isGPUEngine(nodeCtx.scene):
@@ -216,7 +337,7 @@ class WorldExporter(ExporterBase):
                         continue
 
                     inSock = channelLink.to_socket
-                    if nodeCtx.exporterCtx.vantage and (sockConnectedToCryptomatte(inSock) or sockConnectedToEnhancer(inSock)):
+                    if (nodeCtx.exporterCtx.vantage or nodeCtx.exporterCtx.vantageAnimation) and (sockConnectedToCryptomatte(inSock) or sockConnectedToEnhancer(inSock)):
                         continue
                     if isGenAIDisabled() and sockConnectedToEnhancer(inSock):
                         continue
@@ -314,6 +435,10 @@ class WorldExporter(ExporterBase):
             _exportViewportDenoiser(nodeCtx)
             _exportSettingsRenderChannels(nodeCtx)
 
+        if self.viewport and self.fullExport and (renderPass := getViewportRenderPass(self)) != 'COMBINED':
+            _exportViewportRenderPass(nodeCtx, renderPass)
+            _exportSettingsRenderChannels(nodeCtx)
+
         from vray_blender.engine.render_elements import needsGreasePencilDepthPass
         if (self.fullExport and not self.viewport and not self.preview
                 and needsGreasePencilDepthPass(self.ctx.scene)):
@@ -322,6 +447,16 @@ class WorldExporter(ExporterBase):
 
         if not worldValid:
             self._exportOutlinesWithoutWorld(nodeCtx)
+
+    def exportViewportDenoiser(self):
+        nodeCtx = self._getNodeContext(None)
+        _exportViewportDenoiser(nodeCtx)
+        _exportSettingsRenderChannels(nodeCtx)
+
+    def exportViewportRenderPass(self, renderPass: str):
+        nodeCtx = self._getNodeContext(None)
+        _exportViewportRenderPass(nodeCtx, renderPass)
+        _exportSettingsRenderChannels(nodeCtx)
 
     def _exportCyclesWorld(self, nodeCtx: NodeContext) -> bool:
         """ Convert a native Cycles world into SettingsEnvironment. The colour branch goes through

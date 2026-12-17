@@ -109,7 +109,7 @@ class VRayRendererProdBase:
         viewLayerName = exporterCtx.dg.view_layer_eval.name
         assert viewLayerName != "", "Rendering scene without View Layers"
 
-        imageToBlender = scene.vray.Exporter.image_to_blender
+        imageToBlender = scene.vray.Exporter.imageToBlender()
 
         if imageToBlender:
             renderResult = engine.begin_result(0, 0, int(renderW), int(renderH), layer=viewLayerName, view="")
@@ -133,8 +133,11 @@ class VRayRendererProdBase:
         # when outputFileName is "".
         # Resumable Rendering is not supported in the Community Edition; force-disable it
         # there so saved scenes with the option enabled do not accidentally turn it on.
+        # It also needs a V-Ray output file, which is not set when Blender saves the output.
         settingsOutput = scene.vray.SettingsOutput
-        if settingsOutput.resumable_rendering and not vray.isCommunityEdition():
+        useResumable = settingsOutput.resumable_rendering and not vray.isCommunityEdition() \
+                        and not scene.vray.Exporter.useBlenderOutput()
+        if useResumable:
             if not settingsOutput.img_file:
                 raise RuntimeError("Resumable rendering requires an output file path to be set in V-Ray Output settings.")
             autosaveSeconds = int(settingsOutput.resumable_autosave_interval * 60)
@@ -186,6 +189,10 @@ class VRayRendererProdBase:
                 return
             passMap[passName] = entry
 
+        # First, so it wins the pass name over a user channel named the same.
+        if needsGreasePencilDepthPass(scene):
+            assign(GPENCIL_DEPTH_PASS_NAME, greasePencilDepthChannelType(scene), GPENCIL_DEPTH_CHANNEL_NAME, 0)
+
         for _cryptoNode, instanceName, typePrefix, _idType, numPasses in enumerateCryptomatteNodes(scene.world):
             for layerIdx in range(numPasses):
                 assign(cryptomattePassName(typePrefix, instanceName, layerIdx),
@@ -203,9 +210,6 @@ class VRayRendererProdBase:
         # attr as instanceName (default "Denoiser") - the server matches plugins by that.
         for passName, channelType, instanceName in enumerateSpecialPasses(scene.world):
             assign(passName, channelType, instanceName, 0)
-
-        if needsGreasePencilDepthPass(scene):
-            assign(GPENCIL_DEPTH_PASS_NAME, greasePencilDepthChannelType(scene), GPENCIL_DEPTH_CHANNEL_NAME, 0)
 
         # Request once per (type, instance); the server enumerates internal layers itself.
         requestedInstances: set[tuple[int, str]] = set()
@@ -249,7 +253,11 @@ class VRayRendererProdBase:
 
     def _fixUpGreasePencilDepthPass(self):
         """ Rewrite the Depth pass's empty pixels to Blender's 'infinitely far' value. """
-        from vray_blender.engine.render_elements import GPENCIL_DEPTH_PASS_NAME
+        from vray_blender.engine.render_elements import GPENCIL_DEPTH_PASS_NAME, needsGreasePencilDepthPass
+
+        # Without grease pencil a "Depth" pass is a user render channel.
+        if not needsGreasePencilDepthPass(self.renderScene or bpy.context.scene):
+            return
 
         layer = next(iter(self.renderResult.layers), None)
         if (layer is None) or (GPENCIL_DEPTH_PASS_NAME not in layer.passes):
@@ -312,6 +320,10 @@ class VRayRendererProdBase:
             @param engine - maybe None if this method is invoked from a cancellation request
             @param success - report the job as successful to Blender
         """
+        if self.renderer:
+            # Before end_result, so the native side lets go of the result's pass buffers first.
+            vray.renderEnd(self.renderer)
+
         # Let Blender know that we are finished using the renderResult object. When
         # image_to_blender is off we never called begin_result, so there's no result
         # to end - skip the call entirely.
@@ -322,7 +334,6 @@ class VRayRendererProdBase:
                 engine.end_result(None)
 
         if self.renderer:
-            vray.renderEnd(self.renderer)
             if self.isPreview:
                 vray.deletePreviewRenderer(self.renderer)
             else:
@@ -394,6 +405,10 @@ class VRayRendererProdBase:
             vray.finishExport(self.renderer, interactive = False)
 
         TestBreak.check(exporterCtx)
+
+        # Here and not in _persistState(), which runs once per rendered frame rather than per
+        # exported (sub)frame, and never for a .vrscene export.
+        exporterCtx.commitAnimatedValues()
 
 
     def _persistState(self, exporterCtx: ExporterContext):
@@ -471,7 +486,7 @@ class VRayRendererProdBase:
         else:
             from vray_blender.plugins.system.compute_devices import updateEnabledComputeDevices
             updateEnabledComputeDevices(bpy.context)
-            return vray.getMainRenderer(settings)
+            return vray.getMainRenderer(settings, renderJob=True)
 
 
     def _exportReferencedPluginParams(self, exporterCtx: ExporterContext):

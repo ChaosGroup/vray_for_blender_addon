@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 from __future__ import annotations
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Callable
 if TYPE_CHECKING:
     # Import only valid for the type-check pass
     from vray_blender.lib.defs import NodeContext
@@ -172,6 +172,7 @@ class Names:
             ntreeRootName = f"{ABBR_NODETREE_NAMES[nodeCtx.ntree.vray.tree_type]}_{nodeCtx.ntree.name}"
         else:
             debug.printError(f"Name requested for non-vray node tree: {nodeCtx.ntree.name}")
+            ntreeRootName = nodeCtx.ntree.name
                              
         if nodeCtx._groupInstancePath:
             groupPart = '|'.join(Names.struct(n) for n in nodeCtx._groupInstancePath)
@@ -206,6 +207,14 @@ class Names:
     def vrayNode(geomPluginName: str):
         """ Return the name of the Node plugin for the object. """
         return f"node@{geomPluginName}"
+
+
+    @staticmethod
+    def projectorView(cameraObj: bpy.types.Object):
+        """ Return the name of the RenderView a UVWGenProjection projects through. It is separate
+            from the camera's own RenderView, which is named for the render camera while rendering.
+        """
+        return Names.pluginObject("RenderView", "projector", Names.object(cameraObj))
 
 
     @staticmethod
@@ -284,6 +293,9 @@ ABBR_NODETREE_NAMES = {
 
 _reChars = re.compile(r'[^a-zA-Z0-9\|\@]')
 
+# ID.session_uid -> unique_id of every ID named in this session
+_uniqueIdsBySessionUid: dict[int, str] = {}
+
 def _replaceSpecialChars(string):
         # Convert to charset conforming to VRay plugin name rules. Replace '|' and '@' symbols
         # as well, because we give them special meaning in the constructed names
@@ -343,6 +355,9 @@ def syncUniqueNames(reset: bool = False):
 
         @param reset - force overwrite previous values
     """
+    if reset:
+        _uniqueIdsBySessionUid.clear()
+
     # Objects and data objects
     for obj in bpy.data.objects:
         syncObjectUniqueName(obj, reset)
@@ -376,11 +391,7 @@ def syncObjectUniqueName(obj: bpy.types.ID | bpy.types.Node, reset: bool):
         return
         
     if isinstance(obj, bpy.types.Object):
-        # When 'obj' is bpy.types.Object, obj.vray.as_pointer() and obj.as_pointer() return
-        # different values. And in that case obj.vray.object_ptr
-        # is set to obj.as_pointer() instead of obj.vray.as_pointer()
-        if reset or obj.vray.isNewlyAdded(obj.as_pointer()):
-            obj.vray.setUniqueId(_createUniqueName(obj.name), obj.as_pointer())
+        _syncIdUniqueName(obj, reset, lambda: _createUniqueName(obj.name))
         return
 
     # VRay nodes do not have a 'vray' field, check 'vray_type' instead
@@ -412,9 +423,19 @@ def syncObjectUniqueName(obj: bpy.types.ID | bpy.types.Node, reset: bool):
         return
 
     if isinstance(obj, bpy.types.ID):
-        if reset or obj.vray.isNewlyAdded(obj.as_pointer()):
-            obj.vray.setUniqueId(_createTypedUniqueName(_getDataTypeName(obj), obj.name), obj.as_pointer())
+        _syncIdUniqueName(obj, reset, lambda: _createTypedUniqueName(_getDataTypeName(obj), obj.name))
 
+
+def _syncIdUniqueName(obj: bpy.types.ID, reset: bool, createName: Callable[[], str]):
+    if not reset and (knownId := _uniqueIdsBySessionUid.get(obj.session_uid)):
+        if obj.vray.unique_id != knownId:
+            obj.vray.setUniqueId(knownId, obj.as_pointer())
+        return
+
+    # obj.vray.as_pointer() differs from obj.as_pointer(), so object_ptr stores obj.as_pointer()
+    if reset or obj.vray.isNewlyAdded(obj.as_pointer()):
+        obj.vray.setUniqueId(createName(), obj.as_pointer())
+    _uniqueIdsBySessionUid[obj.session_uid] = obj.vray.unique_id
 
 
 class NamedCounter:

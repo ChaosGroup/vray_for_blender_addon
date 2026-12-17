@@ -1,6 +1,6 @@
 
 {
-    "Desciption" : "NURBSCurve",
+    "Description" : "NURBSCurve",
     "ID" : "NURBSCurve",
     "Name" : "NURBS Curve",
     "Parameters" : 

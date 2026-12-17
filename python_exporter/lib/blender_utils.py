@@ -8,7 +8,8 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from vray_blender.lib.defs import ExporterContext
-    
+    from vray_blender.ui.preferences import VRayExporterPreferences
+
 import bpy
 from bpy_extras import anim_utils
 import bmesh
@@ -22,7 +23,6 @@ from typing import NamedTuple
 
 from vray_blender import debug
 from vray_blender.lib import lib_utils, path_utils
-from vray_blender.ui.preferences import VRayExporterPreferences
 
 VRAY_ASSET_TYPE = {
     "Proxy": "1",
@@ -75,6 +75,12 @@ def isNonGeometryExportedAsGeometry(ob) -> bool:
         through the main export loop instead of needing a separate pass. """
     vray = ob.vray
     return ob.type == 'EMPTY' and (vray.isVRayGaussian or vray.isVRayInfinitePlane or vray.isVRayPerfectSphere)
+
+
+def isGaussianSplatCloud(ob) -> bool:
+    """ True for a Blender 5.3+ Gaussian splat point cloud. It is exported as GeomGaussians, which
+        takes no material. PointCloud.type does not exist in older versions. """
+    return (ob is not None) and (ob.type == 'POINTCLOUD') and (getattr(ob.data, 'type', 'POINTS') == 'GAUSSIAN_SPLAT')
 
 
 def getActiveMaterial(ob):
@@ -187,6 +193,23 @@ def getSceneObject(scene, objectName):
     if objectName not in scene.objects:
         return None
     return scene.objects[objectName]
+
+
+def getBackgroundSets(scene: bpy.types.Scene) -> list[tuple[bpy.types.Scene, bpy.types.ViewLayer]]:
+    """ The scene's chain of background sets (Scene > Background Scene), each with the view layer
+        the depsgraph takes its objects from (BKE_view_layer_default_render()).
+    """
+    backgroundSets = []
+    seen = {scene.session_uid}
+    setScene = scene.background_set
+
+    while (setScene is not None) and (setScene.session_uid not in seen):
+        viewLayer = next((vl for vl in setScene.view_layers if vl.use), setScene.view_layers[0])
+        backgroundSets.append((setScene, viewLayer))
+        seen.add(setScene.session_uid)
+        setScene = setScene.background_set
+
+    return backgroundSets
 
 
 def getDistanceObOb(ob1, ob2):
@@ -449,10 +472,10 @@ def markPreferencesDirty(context: bpy.types.Context):
 def getVRayPreferences(context: bpy.types.Context = None) -> VRayExporterPreferences:
     if context is None:
         context = bpy.context
-    return context.preferences.addons[VRayExporterPreferences.bl_idname].preferences
+    return context.preferences.addons["vray_blender"].preferences
 
 def showVRayPreferences():
-    bpy.ops.preferences.addon_show(module=VRayExporterPreferences.bl_idname)
+    bpy.ops.preferences.addon_show(module="vray_blender")
 
 # Shadowing is used to determine whether the value of an attribute has changed between
 # successive exports. The so called 'shadow' attribute is a dupicate of the original attribute
@@ -509,14 +532,14 @@ def printDepsgraphUpdates(dg: bpy.types.Depsgraph):
         NOTE: This function is for debugging purposes only, do not call in production code.
     """
 
-    print(f"======= DEPSGRAPH UPDATE START ======")
+    print("======= DEPSGRAPH UPDATE START ======")
     try:
         for u in dg.updates:
             print(f"== ID: {u.id.name:<20} [{u.id.rna_type.bl_rna.name:<20}] Shading: {u.is_updated_shading:<5} Transform: {u.is_updated_transform:<5} Geo: {u.is_updated_geometry}")
     finally:
         pass
 
-    print(f"======= DEPSGRAPH UPDATE END ======\n")
+    print("======= DEPSGRAPH UPDATE END ======\n")
 
 
 def tagUsersForUpdate(data: bpy.types.ID):
@@ -558,9 +581,9 @@ def preserveInitialFrame(scene: bpy.types.Scene):
         setFloatFrame(scene, savedFrame)
 
 def getFCurves(obj, ensure: bool = False):
-    """ Return the fcurves collection on obj.animation_data.action across Blender versions.
+    """ Return the fcurves collection on obj.animation_data.action.
 
-        In 5.0+ fcurves live on a Channelbag reached via Slot -> Layer ->
+        Fcurves live on a Channelbag reached via Slot -> Layer ->
         KeyframeStrip. When `ensure` is True, the slot/channelbag are created
         if missing (write side). When False, returns [] if any link in the
         chain is absent (read side).
@@ -569,9 +592,6 @@ def getFCurves(obj, ensure: bool = False):
     if not anim or not anim.action:
         return []
     action = anim.action
-    if bpy.app.version < (5, 0, 0):
-        return action.fcurves
-
     slot = anim.action_slot
     if slot is None:
         if not ensure:
@@ -587,6 +607,11 @@ def getFCurves(obj, ensure: bool = False):
         channelbag = anim_utils.action_get_channelbag_for_slot(action, slot)
 
     return channelbag.fcurves if channelbag else []
+
+def hasAnimationData(idBlock) -> bool:
+    """ True if the ID has keyframes, drivers or NLA tracks. """
+    anim = getattr(idBlock, 'animation_data', None)
+    return (anim is not None) and bool(anim.action or anim.drivers or anim.nla_tracks)
 
 def getViewLayerUseFCurve(viewLayerName: str):
     """ Returns the keyframes of the view layer enabled state """
@@ -777,3 +802,16 @@ def getPinnedDataFromEditorContext(context: bpy.types.Context, fallback):
     if isinstance(snode, bpy.types.SpaceNodeEditor) and snode.pin and snode.id_from:
         return snode.id_from
     return fallback
+
+
+def getObjTrackId(obj: bpy.types.ID):
+    """ Returns a unique identifier of an object """
+    return obj.original.session_uid
+
+
+MESH_OBJECT_TYPES = ('MESH', 'META', 'SURFACE', 'FONT', 'CURVE')
+GEOMETRY_OBJECT_TYPES = MESH_OBJECT_TYPES + ('CURVES','POINTCLOUD', 'VOLUME')
+
+
+def isObjectVrayScene(obj: bpy.types.Object):
+    return obj.vray.VRayAsset.assetType == VRAY_ASSET_TYPE["Scene"]

@@ -1,6 +1,6 @@
 
 {
-    "Desciption" : "Virtual plugin for the shared SettingsCamera properties",
+    "Description" : "Virtual plugin for the shared SettingsCamera properties",
     "ID" : "SettingsCameraGlobal",
     "Name" : "Settings Camera Global",
     "Parameters" : 

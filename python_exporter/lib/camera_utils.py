@@ -9,7 +9,6 @@ import math
 
 from mathutils import Matrix
 
-from typing import Optional
 
 from vray_blender import debug
 from vray_blender.lib import blender_utils
@@ -249,6 +248,7 @@ class CameraParams:
         self.lens       = DEFAULT_LENS_FOCAL_LENGTH
         self.orthoScale = 1.0
         self.zoom       = 1.0
+        self.aspectOverride = None # Camera frame aspect (Y/X), set for the camera view in Blender 5.3+
 
         self.shiftx   = 0.0
         self.shifty   = 0.0
@@ -338,6 +338,11 @@ class CameraParams:
             self.shifty *= self.zoom
 
             self.zoom = CAMERA_PARAM_ZOOM_INIT_CAMOB / self.zoom
+
+            if bpy.app.version >= (5, 3, 0):
+                # Blender 5.3 fits the camera frame into the viewport with the render aspect
+                r = dg.scene_eval.render
+                self.aspectOverride = (r.resolution_y * r.pixel_aspect_y) / (r.resolution_x * r.pixel_aspect_x)
             return
 
         if rv3d.view_perspective == 'ORTHO':
@@ -361,6 +366,8 @@ class CameraParams:
         pixSize, viewFac, sensorSize, dx, dy = 0.0, 0.0, 0.0, 0.0, 0.0
 
         ycor = aspY / aspX
+        frameAspect = self.aspectOverride if self.aspectOverride is not None else (ycor * winY) / winX
+        frameX = min(winX, (ycor * winY) / frameAspect) # The camera frame fitted into the window
 
         if self.isOrtho:
             # Orthographic camera
@@ -372,9 +379,9 @@ class CameraParams:
             pixSize = (sensorSize * self.clip_start) / self.lens
 
         # Determine sensor fit and compute the pixel size of the viewplane. The choice
-        # of H or V direction for the pixel size depends on the aspect ratio of the viewport rectangle
-        sensorFit = getCameraSensorFit(self.sensorFit, aspX * winX, aspY * winY)
-        viewFac = winX if sensorFit == 'HORIZONTAL' else ycor * winY
+        # of H or V direction for the pixel size depends on the aspect ratio of the camera frame
+        sensorFit = getCameraSensorFit(self.sensorFit, 1.0, frameAspect)
+        viewFac = frameX if sensorFit == 'HORIZONTAL' else frameX * frameAspect
         pixSize /= viewFac
         # Extra zoom factor
         pixSize *= self.zoom
@@ -478,18 +485,18 @@ def getPhysicalCamera(obj):
 
 
 def aspectCorrectForFovOrtho(vp: ViewParams):
+    """ Blender's angle and ortho_scale run along the image side the sensor fit picks,
+        V-Ray's fov and orthographic width along the image width. """
     aspect = float(vp.renderSize.w) / float(vp.renderSize.h)
-    if aspect < 1.0:
+    if getCameraSensorFit(vp.cameraParams.sensorFit, aspect, 1.0) == 'VERTICAL':
         vp.renderView.fov = 2.0 * math.atan(math.tan(vp.renderView.fov / 2.0) * aspect)
         vp.renderView.ortho_width  *= aspect
 
 
-def correctFovForAspectOnImport(fov: float, aspect: float) -> float:
-    """ Inverse of aspectCorrectForFovOrtho(): a source RenderView.fov was written by an
-        exporter applying that same correction, so for a portrait render (aspect < 1.0) it is
-        not directly a Blender horizontal camData.angle - it must be un-corrected first, or
-        re-exporting the imported camera re-frames the shot (narrower FOV than the original). """
-    if aspect < 1.0:
+def correctFovForAspectOnImport(fov: float, aspect: float, sensorFit: str) -> float:
+    """ Inverse of aspectCorrectForFovOrtho(): turn a V-Ray horizontal fov into the Blender
+        angle of a camera with this sensor fit. """
+    if getCameraSensorFit(sensorFit, aspect, 1.0) == 'VERTICAL':
         return 2.0 * math.atan(math.tan(fov / 2.0) / aspect)
     return fov
 

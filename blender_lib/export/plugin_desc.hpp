@@ -7,7 +7,6 @@
 #include <string>
 
 #include <base_types.h>
-#include <tsl/robin_map.h>
 
 
 struct PluginAttr {
@@ -30,7 +29,7 @@ struct PluginAttr {
 
 
 struct PluginDesc {
-	using PluginAttrs = tsl::robin_map<std::string, PluginAttr>;
+	using PluginAttrs = StringHashMap<PluginAttr>;
 	using AttrValue   = VRayBaseTypes::AttrValue;
 
 	PluginDesc(	const std::string& plugin_name,

@@ -46,6 +46,35 @@ class AnimTargets:
         self.targets.append(
             AnimTarget(owner, prop, pluginName, attrName, written, interp, convert, dataPath, bake))
 
+    def convertRecordedKeys(self, first: int, pluginName: str, conversions: dict):
+        """ Give the keys of pluginName's targets recorded from index `first` on the conversion the import applied
+            to their static value, {attrName: source value -> imported value}. The keys are read from the source,
+            so without it key 0 disagrees with the static value and the track is dropped. """
+        for target in self.targets[first:]:
+            if target.pluginName == pluginName and (conversion := conversions.get(target.attrName)) is not None:
+                target.convert = lambda value, convert=target.convert, conversion=conversion: \
+                    convert(conversion(value)) if convert else conversion(value)
+
+
+def convertKeys(pluginDesc: dict, attrName: str, convert=None, renameTo: str = None):
+    """ Convert a plugin's keys the way the import converted the static value in place: map each value through
+        `convert`, move the keys to the attribute it was renamed to, or both. The animation phase keys from these. """
+    animatedKeys = pluginDesc.get('AnimatedKeys')
+    if not animatedKeys or (keys := animatedKeys.pop(attrName, None)) is None:
+        return
+    animatedKeys[renameTo or attrName] = [(time, convert(value)) for time, value in keys] if convert else keys
+
+
+def keyValueAt(keys: list, time: float):
+    """ The value of [(time, value), ...] at `time`: linear between keys, held outside them, as V-Ray does. """
+    index = bisect.bisect_left([keyTime for keyTime, _ in keys], time)
+    if index == 0:
+        return keys[0][1]
+    if index == len(keys):
+        return keys[-1][1]
+    (lowerTime, lowerValue), (upperTime, upperValue) = keys[index - 1], keys[index]
+    return lowerValue + (upperValue - lowerValue) * (time - lowerTime) / (upperTime - lowerTime)
+
 
 ####################################################################################################
 # fcurve authoring

@@ -1,6 +1,6 @@
 
 {
-    "Desciption" : "RenderChannelMtlID",
+    "Description" : "RenderChannelMtlID",
     "ID" : "RenderChannelMtlID",
     "Name" : "Multi Matte ID",
     "Subtype" : "MATTE",

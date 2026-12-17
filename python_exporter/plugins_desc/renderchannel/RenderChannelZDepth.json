@@ -1,6 +1,6 @@
 
 {
-    "Desciption" : "RenderChannelZDepth",
+    "Description" : "RenderChannelZDepth",
     "ID" : "RenderChannelZDepth",
     "Name" : "Render Channel Z Depth",
     "Parameters" : 

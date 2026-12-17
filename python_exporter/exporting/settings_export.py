@@ -6,7 +6,10 @@ from vray_blender.lib import export_utils
 from vray_blender.lib.names import Names
 from vray_blender.lib.defs import ExporterContext, ExporterBase, PluginDesc
 from vray_blender.plugins import PLUGINS
-from vray_blender.exporting.tools import IGNORED_PLUGINS
+from vray_blender.plugins.geometry.GeomMeshFile import getVRayProxyPluginName
+from vray_blender.exporting.tools import IGNORED_PLUGINS, isObjectVrayProxy
+from vray_blender.vray_tools.vray_proxy import proxyPreviewFollowsTimeline
+from vray_blender.bin import VRayBlenderLib as vray
 
 
 class SettingsExporter(ExporterBase):
@@ -56,3 +59,27 @@ class SettingsExporter(ExporterBase):
         plDesc.vrayPropGroup = propGroup
         export_utils.exportPlugin(self, plDesc)
 
+
+def exportCurrentFrame(exporterCtx: ExporterContext):
+    """ Set the current animation frame to all plugins that might require it. For renderers that
+        do not get the frame time: the interactive ones and the Vantage animation.
+    """
+    settingsExporter = SettingsExporter(exporterCtx)
+    settingsExporter.exportPlugin("SettingsCurrentFrame")
+
+    for proxy in [o for o in exporterCtx.sceneObjects if isObjectVrayProxy(o)]:
+        geomMeshFile = proxy.data.vray.GeomMeshFile
+
+        # The update below makes V-Ray rebuild the geometry, so skip the proxies that look the same on every
+        # frame. 'Start/Length' loads a file per frame. A frame count of -1 means it is not known yet.
+        if (geomMeshFile.anim_override != '1') and not (proxyPreviewFollowsTimeline(geomMeshFile) and (geomMeshFile.preview_num_frames != 1)):
+            continue
+
+        pluginName = getVRayProxyPluginName(proxy)
+
+        # Make a void change to a property of the plugin in order to force a re-export.
+        # Without this, the proxy won't update its internal state to match the animation frame
+        # set through SettingsCurrentCamera.
+        flipValue = 0 if geomMeshFile.anim_start != 0 else 1
+        vray.pluginUpdateFloat(exporterCtx.renderer, pluginName, 'anim_start', flipValue)
+        vray.pluginUpdateFloat(exporterCtx.renderer, pluginName, 'anim_start', geomMeshFile.anim_start)

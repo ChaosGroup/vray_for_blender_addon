@@ -1,0 +1,26 @@
+{
+    "ID": "SettingsGaussianSplats",
+    "Parameters": [
+        {
+            "//Comment": "The plugin declares false, but the V-Ray core default (SequenceDataGaussianSplats) and the Max and Maya UIs are true. Exporting the plugin without the value would turn it off for every splat scene.",
+            "attr": "decodeFromSRGB",
+            "default": true,
+            "desc": "Decodes from sRGB in order to render the splat properly",
+            "ui": {
+                "display_name": "sRGB-Trained Splats"
+            }
+        },
+        {
+            "attr": "filtering",
+            "desc": "Default is 1. If certain splats appear excessively blurry compared to the application's viewport, decrease the value accordingly",
+            "ui": {
+                "display_name": "Filtering",
+                "min": 0.001,
+                "max": 10.0
+            }
+        }
+    ],
+    "Options": {
+        "animatable": false
+    }
+}

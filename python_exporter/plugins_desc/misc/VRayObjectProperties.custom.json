@@ -1,5 +1,5 @@
 {
-    "Desciption": "VRayObjectProperties",
+    "Description": "VRayObjectProperties",
     "ID": "VRayObjectProperties",
     "Name": "V-Ray Object Properties",
     "Parameters": [
@@ -85,6 +85,19 @@
             "type" : "INT",
             "ui": {
                 "display_name" : "Object ID"
+            },
+            "options": {
+                "derived": true
+            }
+        },
+        {
+            "attr" : "sss_surface_id",
+            "default" : 0,
+            "desc" : "Raytraced subsurface scattering blends between objects with the same non-zero SSS surface ID. Not supported on GPU",
+            "type" : "INT",
+            "ui": {
+                "min": 0,
+                "display_name" : "SSS Surface ID"
             },
             "options": {
                 "derived": true
@@ -181,6 +194,9 @@
                     },
                     {
                         "name": "gi_surface_id"
+                    },
+                    {
+                        "name": "sss_surface_id"
                     },
                     {
                         "name": "generate_render_elements"

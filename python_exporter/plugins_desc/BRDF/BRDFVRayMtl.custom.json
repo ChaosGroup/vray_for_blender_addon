@@ -655,6 +655,11 @@
                         "name": "refract_thin_walled"
                     },
                     {
+                        "name": "refract_energy_preservation",
+                        "label": "Preserve Energy",
+                        "visible": {"cond": "::refract_energy_preservation=0"}
+                    },
+                    {
                         "layout": "ROLLOUT",
                         "name": "translucency",
                         "label": "Translucency",

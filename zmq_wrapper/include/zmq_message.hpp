@@ -69,7 +69,7 @@ namespace VrayZmqWrapper {
 
 namespace vray = VRayBaseTypes;
 
-enum class MsgType : char {
+enum class MsgType : unsigned char {
 	None,
 
 	// Plugin messages
@@ -87,6 +87,8 @@ enum class MsgType : char {
 	RendererStop,
 	RendererPause,
 	RendererResume,
+	RendererRestartBegin,
+	RendererRestartEnd,
 	RendererResize,
 	RendererReset,
 	RendererAbort,
@@ -107,6 +109,7 @@ enum class MsgType : char {
 	RendererSetVfbOptions,
 	RendererSetVRayProfiler,
 	RendererSetViewportImageFormat,
+	RendererSetViewportRenderElement,
 	RendererSetRenderRegion,
 	RendererSetCropRegion,
 	RendererRenderSequence,
@@ -170,6 +173,7 @@ enum class MsgType : char {
 	ControlShutdown,                ///< Client -> server: request a graceful shutdown so destructors run and the license is released.
 	ControlOpenVerasViewport,
 	ControlOpenVerasVfb,
+	ControlSetVfbCameraSelectionItems,
 	LastControlMessage,
 
 	// Control events
@@ -189,10 +193,12 @@ enum class MsgType : char {
 	ControlOnAddRenderElementToScene,
 	ControlOnVFBShowMessagesWindow,
 	ControlOnVFBRenderRegionChanged,
+	ControlOnVFBCameraSelected,
 	ControlOnSwitchLicenseToCommunity,
 	ControlOnRenderStage,           ///< Server -> client: current render stage and its progress.
 	ControlOnCosmosVariantStatus,   ///< Server -> client: progress or failure for one in-flight Cosmos variant swap.
 	ControlOnCosmosVariantPreviewsReady, ///< Server -> client: where a package's variant previews are on disk.
+	ControlOnUserDialogResult,      ///< Server -> client: the user's answer to a dialog shown by ControlShowUserDialog.
 	LastControlEvent,
 
 	// Scene import messages (dedicated SCENE_IMPORT connection), see zmq_import_message.hpp
@@ -276,7 +282,10 @@ enum class ImportedAssetType : char {
 	// A Chaos Scatter preset. Carries no geometry either - only a .mbc config, which the
 	// server reads with GeomUtils::readScatterPreset. The models it references are separate
 	// packages, imported like set members.
-	ScatterPreset
+	ScatterPreset,
+	// A 3D model whose extras .vrmat holds the GeomEnmesh settings to tile it over a surface
+	// with. The extras path travels in settingsFile.
+	Enmesh
 };
 
 
@@ -507,7 +516,6 @@ PROTO_MESSAGE(PluginUpdate,
 		}
     }
 	inline bool getForceUpdate() const { return (flags & vray::PluginUpdateFlags::PluginValueForceUpdate) != 0; }
-	inline bool getAsString() const { return (flags & vray::PluginUpdateFlags::PluginValueAsString) != 0; }
 	inline bool getAnimatable() const { return (flags & vray::PluginUpdateFlags::PluginValueAnimatable) != 0; }
 	inline bool getReCreateAttribute() const { return (flags & vray::PluginUpdateFlags::PluginReCreateAttr) != 0; }
 
@@ -703,6 +711,16 @@ SERIALIZE_EMPTY_MESSAGE(RendererPause);
 /// MsgRendererResume
 EMPTY_PROTO_MESSAGE(RendererResume);
 SERIALIZE_EMPTY_MESSAGE(RendererResume);
+
+/// MsgRendererRestartBegin
+/// Stop an interactive render for a restart, keeping the scene
+EMPTY_PROTO_MESSAGE(RendererRestartBegin);
+SERIALIZE_EMPTY_MESSAGE(RendererRestartBegin);
+
+/// MsgRendererRestartEnd
+/// Start the interactive render stopped by RendererRestartBegin
+EMPTY_PROTO_MESSAGE(RendererRestartEnd);
+SERIALIZE_EMPTY_MESSAGE(RendererRestartEnd);
 
 /// MsgRendererReset
 EMPTY_PROTO_MESSAGE(RendererReset);
@@ -931,6 +949,19 @@ PROTO_MESSAGE(RendererSetViewportImageFormat,
 
 SERIALIZE_MESSAGE(RendererSetViewportImageFormat,
 	PARAM(format)
+);
+
+
+/// MsgRendererSetViewportRenderElement
+/// Select the render element shown in the viewport, an empty name shows the Combined image
+PROTO_MESSAGE(RendererSetViewportRenderElement,
+	std::string name;    // Channel name, as shown in the VFB
+	bool        rawData; // Read with DI_INTENT_RAW instead of DI_INTENT_VIEWPORT_IPR
+);
+
+SERIALIZE_MESSAGE(RendererSetViewportRenderElement,
+	PARAM(name)
+	PARAM(rawData)
 );
 
 
@@ -1730,6 +1761,18 @@ EMPTY_PROTO_MESSAGE(ControlOnSwitchLicenseToCommunity);
 SERIALIZE_EMPTY_MESSAGE(ControlOnSwitchLicenseToCommunity);
 
 
+/// MsgControlOnUserDialogResult - the user's answer to a dialog opened with
+/// MsgControlShowUserDialog. The JSON carries the 'type' and 'requestId' of the
+/// request plus the dialog-specific answer fields.
+PROTO_MESSAGE(ControlOnUserDialogResult,
+	std::string json;
+);
+
+SERIALIZE_MESSAGE(ControlOnUserDialogResult,
+	PARAM(json)
+);
+
+
 /// Data for a single light mix change, mirrors VRay::LightMixChange
 /// with plugin name instead of VRay::Plugin reference.
 struct LightMixChangeData {
@@ -1828,6 +1871,32 @@ PROTO_MESSAGE(ControlSetVisualDebugger,
 
 SERIALIZE_MESSAGE(ControlSetVisualDebugger,
 	PARAM(enable)
+);
+
+/// MsgControlSetVfbCameraSelectionItems - sets the items shown in the VFB camera-selection
+/// dropdown (on the render buttons): the scene's camera names followed by a trailing "Viewport"
+/// entry. An empty list disables the dropdown. The picked index comes back via
+/// MsgControlOnVFBCameraSelected.
+PROTO_MESSAGE(ControlSetVfbCameraSelectionItems,
+	vray::AttrListString items;
+);
+
+SERIALIZE_MESSAGE(ControlSetVfbCameraSelectionItems,
+	PARAM(items)
+);
+
+/// MsgControlOnVFBCameraSelected - sent when the user picks an entry from the VFB
+/// camera-selection dropdown. itemId is the zero-based index into the items previously
+/// set via MsgControlSetVfbCameraSelectionItems; sourceButton is the VFBSourceButton that
+/// triggered the popup (0 = default render, 1 = interactive start).
+PROTO_MESSAGE(ControlOnVFBCameraSelected,
+	int itemId;
+	int sourceButton;
+);
+
+SERIALIZE_MESSAGE(ControlOnVFBCameraSelected,
+	PARAM(itemId)
+	PARAM(sourceButton)
 );
 
 };  // end VrayZmqWrapper namespace

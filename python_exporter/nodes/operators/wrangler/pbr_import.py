@@ -233,7 +233,6 @@ class VRAY_OT_WR_add_pbr_setup(VRayOperatorBase, ImportHelper):
             if not connect:
                 skippedSlots.append(slotMeta[0])
             flagged.append((slotMeta, fname, connect))
-        resolved = flagged
 
         # rows: list of (bitmap, [wrappers]) - wrappers sit to the right of the
         # source bitmap in the layout pass at the end.
@@ -245,7 +244,7 @@ class VRAY_OT_WR_add_pbr_setup(VRayOperatorBase, ImportHelper):
         # can reach it.
         displacementBitmap: bpy.types.Node | None = None
 
-        for (slotKey, _tokens, attrName, flavor, isData), fname, connect in resolved:
+        for (slotKey, _tokens, attrName, flavor, isData), fname, connect in flagged:
             # Displacement has no direct BRDF socket - handled as a post-pass
             # below that wraps the whole material in a MtlDisplacement.
             target = None
@@ -276,8 +275,10 @@ class VRAY_OT_WR_add_pbr_setup(VRayOperatorBase, ImportHelper):
                 wrap, wrapOut = _wrapNormal(ntree, bitmapOut)
                 wrappers.append(wrap)
                 tryLink(ntree, wrapOut, target)
-                # Tell the material this is a normal map (bump_type == 6).
+                # Tell the material this is a normal map (bump_type == 6). The strength comes from the normal
+                # map node, as in BRDFVRayMtl.nodeInsertLink.
                 safeSet(mtl.BRDFVRayMtl, 'bump_type', '6')
+                safeSet(mtl.BRDFVRayMtl, 'bump_amount', 1.0)
                 continue
 
             if flavor == 'BUMP':

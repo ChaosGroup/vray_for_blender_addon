@@ -3,7 +3,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 
-import bpy
 
 from vray_blender.lib.defs import ExporterContext
 from vray_blender.lib import export_utils
@@ -30,6 +29,6 @@ def exportCustom(ctx: ExporterContext, pluginDesc):
 
     if ctx.preview and current_scene_cm.preview_use_scene_cm:
         # Use color mapping settings from current scene not from preview scene
-        propGroup = current_scene_cm
+        pluginDesc.vrayPropGroup = current_scene_cm
 
     return export_utils.exportPluginCommon(ctx, pluginDesc)

@@ -70,6 +70,10 @@ _NO_PREVIEW = frozenset({
     'UVWGenSelect',             # searches the intersected geometry instance for an id
 })
 
+# Read a volume medium, which exists only inside a volume render. Neither these nor anything downstream of
+# them gets a thumbnail: a surface render reads 0 and the UV sampler crashes in V-Ray.
+_VOLUME_SAMPLERS = frozenset({'TexVolumeFloatSampler', 'TexVolumeColorSampler'})
+
 # Read a surface position or a normal frame, which the sampler cannot supply
 _RENDER_PLANE = frozenset({
     'TexTriPlanar', 'TexParallax',
@@ -89,8 +93,8 @@ _RENDER_SPHERE = _VIEW_DEPENDENT | frozenset({'TexEdges'})
 # Ambient occlusion needs an occluder, not a lone convex surface
 _RENDER_CORNER = frozenset({'TexDirt'})
 
-# Curvature samples a region sized in WORLD units and gets a 10-unit corner of its own.
-# Do not shrink sample_spread or normal*scale onto a smaller subject.
+# Curvature samples at a distance of `scale` WORLD units, so it gets a corner of its own, sized for
+# its default scale. Do not change that default without resizing thumbCurveGeom.
 _RENDER_CURVE = frozenset({'TexCurvature'})
 
 # Flat colour with nothing in its object list; see render._aimDistanceAtProbe
@@ -138,6 +142,22 @@ def _contextMethod(node: bpy.types.Node) -> PreviewMethod | None:
     return found
 
 
+def _readsVolume(node: bpy.types.Node) -> bool:
+    """ True when the node or its subtree samples a volume medium. """
+    from vray_blender.exporting.tools import getFarNodeLink
+
+    seen, pending = set(), [node]
+    while pending:
+        current = pending.pop()
+        if (key := current.as_pointer()) in seen:
+            continue
+        seen.add(key)
+        if getattr(current, 'vray_plugin', '') in _VOLUME_SAMPLERS:
+            return True
+        pending.extend(link.from_node for sock in current.inputs if (link := getFarNodeLink(sock)) is not None)
+    return False
+
+
 def previewOf(node: bpy.types.Node) -> Preview | None:
     """ How to preview this node, or None when it gets no thumbnail. """
     if node.mute:
@@ -156,7 +176,7 @@ def previewOf(node: bpy.types.Node) -> Preview | None:
         return None
 
     plugin = getattr(node, 'vray_plugin', '')
-    if (not plugin) or (plugin == 'NONE') or (plugin in _NO_PREVIEW):
+    if (not plugin) or (plugin == 'NONE') or (plugin in _NO_PREVIEW) or _readsVolume(node):
         return None
 
     # Reached through the generic plugin node. V-Ray core cannot evaluate these at all.

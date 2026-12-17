@@ -7,16 +7,14 @@ import bmesh
 import gpu
 import math
 import mathutils
+from gpu_extras.batch import batch_for_shader
 
-from vray_blender.bin import VRayBlenderLib as vray
 from vray_blender.exporting.tools import getFarNodeLink, getInputSocketByAttr, isObjectVRayDecal, MESH_OBJECT_TYPES
-from vray_blender.lib import plugin_utils, export_utils
+from vray_blender.lib import gizmo_utils, plugin_utils, export_utils
 from vray_blender.lib.defs import PluginDesc
 from vray_blender.lib.mixin import VRayOperatorBase
 from vray_blender.lib.names import Names
 from vray_blender.nodes.utils import getNodeByType, treeHasNodes
-
-from gpu_extras.batch import batch_for_shader
 
 plugin_utils.loadPluginOnModule(globals(), __name__)
 
@@ -202,16 +200,8 @@ class DecalBBoxGizmoGroup(bpy.types.GizmoGroup):
 
 
     def setup(self, context):
-        self.undoDone = False
         for _ in range(6):
-            gizmo = self.gizmos.new('GIZMO_GT_move_3d')
-            gizmo.draw_style = 'RING_2D'
-            gizmo.use_draw_modal = True
-            gizmo.color = _GIZMO_DEFAULT_COLOR
-            gizmo.alpha = 1
-            gizmo.color_highlight = (1, 1, 1)
-            gizmo.alpha_highlight = 1.0
-            gizmo.draw_options = { 'ALIGN_VIEW', 'FILL' }
+            gizmo_utils.newBoxPointGizmo(self)
 
         def moveGetPos(index: int):
             """ Return gizmo point position calculated from the current decal object properties.
@@ -264,10 +254,7 @@ class DecalBBoxGizmoGroup(bpy.types.GizmoGroup):
             """
             obj = context.object
             vrayDecal = getDecalPropGroup(obj)
-
-            if not self.undoDone:
-                bpy.ops.ed.undo_push(message='Decal resize')
-                self.undoDone = True
+            gizmo_utils.tagResized(self)
 
             axes = self.axesBox if vrayDecal.decal_type == '0' else self.axesCylinder
             axis = axes[index]
@@ -315,28 +302,19 @@ class DecalBBoxGizmoGroup(bpy.types.GizmoGroup):
             gizmo.target_set_handler('offset', get=lambda index=index: moveGetPos(index), set=lambda val, index=index: moveSetPos(val, index))
 
 
-    def invoke_prepare(self, context, gizmo):
-        self.undoDone = False
-
     def draw_prepare(self, context: bpy.types.Context):
         obj = context.object
         if obj is None or obj.type != 'MESH' or not obj.vray.isVRayDecal:
             return
 
+        gizmo_utils.pushUndoAfterDrag(self, 'Decal resize')
+
         vrayDecal = getDecalPropGroup(obj)
         isBox = vrayDecal.decal_type == '0'
         axes = self.axesBox if isBox else self.axesCylinder
 
-        themeUI = context.preferences.themes[0].user_interface
-        # Theme axis colors may be RGB or RGBA; keep only the RGB components for gizmo.color.
-        axisColors = (tuple(themeUI.axis_x)[:3], tuple(themeUI.axis_y)[:3], tuple(themeUI.axis_z)[:3])
-
-        # Direction the viewer is looking, pointing from the camera into the scene.
-        viewForward = None
-        if context.region_data is not None:
-            viewMatrix = mathutils.Matrix(context.region_data.view_matrix)
-            viewForward = viewMatrix.inverted().to_3x3() @ mathutils.Vector((0.0, 0.0, -1.0))
-
+        axisColors = gizmo_utils.getThemeAxisColors(context)
+        viewForward = gizmo_utils.getViewForward(context)
         mat = context.object.matrix_world.copy()
 
         for index, gizmo in enumerate(self.gizmos):
@@ -348,7 +326,7 @@ class DecalBBoxGizmoGroup(bpy.types.GizmoGroup):
             gizmo.matrix_space = mat
             gizmo.scale_basis = 0.1 / mat.to_scale().length
 
-            color = _getGizmoAxisColor(axes[index], axisColors)
+            color = gizmo_utils.getAxisColor(axes[index], axisColors)
 
             # The cylinder's two X handles (the start/end angle points) sit on the opposite side
             # from their axis vector, so flip the normal used for the facing-away test.
@@ -356,14 +334,7 @@ class DecalBBoxGizmoGroup(bpy.types.GizmoGroup):
             if not isBox and index in (0, 1):
                 outwardAxis = outwardAxis * -1.0
 
-            # Dim dots whose outward normal points away from the viewer, as a cue to
-            # which direction the dot resizes the gizmo.
-            if viewForward is not None:
-                outwardNormal = mat.to_quaternion() @ outwardAxis
-                if outwardNormal.dot(viewForward) > 0.0:
-                    color = tuple(c * _GIZMO_DIM_FACTOR for c in color)
-
-            gizmo.color = color
+            gizmo.color = gizmo_utils.dimIfFacingAway(color, mat.to_quaternion() @ outwardAxis, viewForward)
 
 
 def exportCustom(exporterCtx, pluginDesc: PluginDesc):
@@ -571,21 +542,6 @@ def drawDecalGizmoCallback():
     gpu.state.line_width_set(oldWidth)
 
 _drawHandler = None
-
-# Default color for gizmo points not bound to a local axis (e.g. the box's immovable origin point).
-_GIZMO_DEFAULT_COLOR = (0.8, 0.3, 0.3)
-
-# Multiplier applied to the color of gizmo dots whose outward normal points away from the viewer.
-_GIZMO_DIM_FACTOR = 0.7
-
-def _getGizmoAxisColor(axis: mathutils.Vector, axisColors):
-    """ Return the theme axis color (X/Y/Z) matching the axis the gizmo point operates along.
-        'axisColors' is a tuple of the X, Y and Z theme axis colors.
-    """
-    for i in range(3):
-        if axis[i] != 0.0:
-            return axisColors[i]
-    return _GIZMO_DEFAULT_COLOR
 
 
 def _getCylinderParams(vrayDecal: bpy.types.PropertyGroup):

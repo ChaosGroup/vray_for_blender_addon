@@ -117,6 +117,8 @@ def onDepsgraphUpdate(scene: bpy.types.Scene, depsgraph: bpy.types.Depsgraph):
     """ Drops the cached keys when a node graph changed STRUCTURALLY. """
     if not (_keyCache or _previewCache or _lastGood):
         return
+    if not any(depsgraph.id_type_updated(idType) for idType in _DIRTYING_ID_TYPES):
+        return
 
     for update in depsgraph.updates:
         if getattr(update.id, 'id_type', '') not in _DIRTYING_ID_TYPES:
@@ -148,16 +150,18 @@ def _treeOf(datablock):
 
 
 def _topologyChanged(ntree: bpy.types.NodeTree) -> bool:
-    """ Whether this tree gained, lost or rewired anything since the last check.
+    """ Whether this tree gained, lost, rewired or muted anything since the last check. Muting counts because
+        links pass through muted nodes.
 
-        Do not simplify this to link counts or link pointers. A re-link leaves the counts equal, and Blender
-        reuses the freed link's address.
+        Links are identified by node name and socket identifier, the same identity subtreeHash uses. Do not
+        simplify this to counts, sums or pointers. A re-link or a swap leaves the counts and sums equal, and
+        Blender reuses freed link and socket addresses.
     """
-    linkFingerprint = 0
-    for link in ntree.links:
-        linkFingerprint += link.from_socket.as_pointer() * 31 + link.to_socket.as_pointer()
+    links = frozenset((link.from_node.name, link.from_socket.identifier, link.to_node.name, link.to_socket.identifier)
+                      for link in ntree.links)
+    muted = frozenset(node.name for node in ntree.nodes if node.mute)
 
-    fingerprint = (len(ntree.nodes), len(ntree.links), linkFingerprint)
+    fingerprint = (len(ntree.nodes), len(ntree.links), links, muted)
     treePtr = ntree.as_pointer()
     changed = _treeTopology.get(treePtr) != fingerprint
     _treeTopology[treePtr] = fingerprint

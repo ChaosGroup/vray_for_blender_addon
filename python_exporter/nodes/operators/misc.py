@@ -6,14 +6,12 @@
 import bpy
 from bl_ui.space_node import NODE_HT_header
 
-from vray_blender import debug
 from vray_blender.lib import blender_utils
 from vray_blender.nodes.utils import getLightOutputNode
 from vray_blender.nodes.group.utils import isGroupNodesEnabled, VRAY_GROUP_NODE_TYPE
-from vray_blender.nodes.operators.wrangler.poll import hasEditTree
+from vray_blender.nodes.operators.wrangler.poll import hasTree
 from vray_blender.ui.properties_data_empty import drawEmptyGeometryMaterialSelector
-from vray_blender.nodes.tools import (TEXTURE_PLACEHOLDER_NODE_NAME, isTexturePlaceholder,
-                                      isVrayNode, markPendingFrame)
+from vray_blender.nodes.tools import TEXTURE_PLACEHOLDER_NODE_NAME, isTexturePlaceholder, isVrayNode, markPendingFrame
 from vray_blender.ui.properties_material import renderMaterialSelector
 from vray_blender.lib.mixin import VRayOperatorBase
 
@@ -26,6 +24,20 @@ originalViewPieDraw = None
 def _redrawNodeEditor():
     if area := next((a for a in bpy.context.screen.areas if a.type == 'NODE_EDITOR'), None):
         area.tag_redraw()
+
+
+def getConvertibleLight(context: bpy.types.Context):
+    """ The native light of the active / pinned object if it has a Cycles node tree to convert and no V-Ray
+        light node yet, or None. """
+    from vray_blender.exporting.light_convert import getCyclesLightOutput
+
+    ob = blender_utils.getPinnedDataFromEditorContext(context, context.object)
+    if getattr(ob, 'type', '') != 'LIGHT':
+        return None
+    light = ob.data
+    if light.vray.light_type != 'BLENDER' or not getCyclesLightOutput(light):
+        return None
+    return None if getLightOutputNode(light.node_tree) else light
 
 
 class VRAY_OT_show_ntree(VRayOperatorBase):
@@ -161,7 +173,9 @@ def _drawVRayNodeSelection(layout, context, snode):
                 layout.operator("vray.convert_world", icon="WORLD", text="Convert to V-Ray World")
 
     elif ob and (objType := getattr(ob, 'type', '')):
-        hasMaterialSlots = objType in blender_utils.TypesThatSupportMaterial
+        # A Gaussian splat point cloud takes neither a material nor an object tree, like a V-Ray
+        # Gaussians Empty.
+        hasMaterialSlots = (objType in blender_utils.TypesThatSupportMaterial) and not blender_utils.isGaussianSplatCloud(ob)
         if vrayTreeType == "SHADER" and hasMaterialSlots:
             row = layout.row()
             row.enabled = True
@@ -178,6 +192,9 @@ def _drawVRayNodeSelection(layout, context, snode):
                 # This is a light without a node tree. Show the to-nodetree conversion button.
                 text = "Use V-Ray Light Nodes" if not ntree else "Add output V-Ray light node"
                 layout.operator("vray.add_nodetree_light", icon="NODETREE", text=text)
+
+                if getConvertibleLight(context):
+                    layout.operator("vray.convert_nodetree_light", icon="LIGHT", text="Convert to V-Ray Light")
             else:
                 # Just show a label with the light name for now. Light's node trees are not interchangeable.
                 layout.label(text=ob.data.name, icon='LIGHT_DATA')
@@ -185,7 +202,9 @@ def _drawVRayNodeSelection(layout, context, snode):
         elif vrayTreeType == "SHADER" and blender_utils.isNonGeometryExportedAsGeometry(ob):
             drawEmptyGeometryMaterialSelector(layout.row(), ob)
 
-        elif vrayTreeType == "OBJECT" and hasMaterialSlots:
+        elif vrayTreeType == "OBJECT" and hasMaterialSlots and not ob.vray.isVRayEnmesh:
+            # The enmesh export reads only the object properties from an object tree, which the
+            # Object Properties panel sets up, so the tree is not offered here.
             if ob.vray.isVRayFur:
                 _drawVrayNodeSelector(layout, ob, "ntree", "vray.add_nodetree_fur", "OBJECT_DATAMODE", "Use V-Ray Fur Nodes")
             elif ob.vray.isVRayDecal:
@@ -367,7 +386,7 @@ def _drawVRayContextMenu(menu, context):
             layout.operator('vray.node_group_path_jump', text="Exit Group",
                             icon='FILE_PARENT').depth = len(snode.path) - 2
 
-        if hasEditTree(context):
+        if hasTree(context):
             layout.separator()
             layout.menu("VRAY_MT_WR_menu", icon='NODETREE')
         return
@@ -404,7 +423,7 @@ def _drawVRayContextMenu(menu, context):
     layout.menu("NODE_MT_context_menu_select_menu")
     layout.menu("NODE_MT_context_menu_show_hide_menu")
 
-    if hasEditTree(context):
+    if hasTree(context):
         layout.separator()
         layout.menu("VRAY_MT_WR_menu", icon='NODETREE')
 
@@ -651,7 +670,7 @@ class _VRayNodeFrameBase(VRayOperatorBase):
     @classmethod
     def poll(cls, context):
         # A failing poll is what lets the key fall through to Blender's own binding elsewhere.
-        return _isVRayEditor(context) and hasEditTree(context)
+        return _isVRayEditor(context) and hasTree(context)
 
 
 class VRAY_OT_node_view_all(_VRayNodeFrameBase):

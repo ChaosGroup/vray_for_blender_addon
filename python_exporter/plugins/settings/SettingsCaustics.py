@@ -25,9 +25,10 @@ def onCausticsEnabled(settingsCaustics, context, attrName):
 
 def exportCustom(ctx: ExporterContext, pluginDesc):
     if getattr(pluginDesc.vrayPropGroup, 'auto_save'):
+        # The directory is created here, so it needs the absolute path even when the scene is
+        # exported with relative paths.
         autosaveFile = getattr(pluginDesc.vrayPropGroup, "auto_save_file")
-        autosaveFile = path_utils.formatResourcePath(autosaveFile, allowRelative=ctx.allowRelativePaths)
-        path_utils.createDirectoryFromFilepath(autosaveFile)
+        path_utils.createDirectoryFromFilepath(path_utils.formatResourcePath(autosaveFile, allowRelative=False))
 
     # Only 'Progressive' mode is available during IPR
     if ctx.interactive:

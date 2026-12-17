@@ -311,6 +311,7 @@ CompatibleNonVrayNodes = {
     'ShaderNodeMapping', # only constant params(no textures)
     'ShaderNodeVertexColor', # full
     'ShaderNodeAttribute', # full-ish
+    'ShaderNodeVolumeInfo', # volumes only
     'ShaderNodeCameraData', # none-ish
     'ShaderNodeBevel', # full
     'ShaderNodeAmbientOcclusion', # full

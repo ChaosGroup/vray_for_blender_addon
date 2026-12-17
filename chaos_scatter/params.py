@@ -71,6 +71,8 @@ PRESET_COMPAT_FLAGS = {
 
 # Linear interpolation, matching the densely sampled falloff curves both consumers serialize.
 FALLOFF_INTERP_LINEAR = 1
+# GeomScatter's piecewise linear and piecewise linear uniform falloff interpolations.
+FALLOFF_LINEAR_INTERPS = (1, 3)
 
 # Propgroup fields that ARE GeomScatter inputs but are not scalars, mapped to the attributes a
 # consumer must resolve them into. Both consumers must handle every entry - see OWNED_ATTRS.
@@ -92,7 +94,7 @@ _SKIP_RESOLVED = {
 _SKIP_UI = {
     'is_scatter', 'curve_ns', 'preset_compat',
     'targets_active_index', 'models_active_index', 'area_modifiers_active_index',
-    'layers_active_index', 'paint_radius', 'paint_erase', 'paint_sub_layer',
+    'layers_active_index', 'paint_radius', 'paint_erase',
 }
 
 # The sub-propgroups whose scalars ARE emitted, in the order buildScatterParams walks them.
@@ -105,7 +107,7 @@ EMITTED_GROUPS = ('surface', 'spline', 'volume', 'transforms', 'look_at',
 _SUBGROUPS = {
     'surface', 'spline', 'volume', 'transforms', 'look_at', 'clusters', 'camera_clipping',
     'display', 'instance_paint', 'targets', 'models', 'area_modifiers', 'layers', 'strokes',
-    'instances',
+    'instances', 'compat',
 }
 
 # Every GeomScatter attribute resolved outside the scalar dict, and which emitter writes it
@@ -475,8 +477,11 @@ def buildScatterParams(cs, forPreview: bool) -> dict:
     params.update(PINNED_PARAMS)
     params.update(COMPAT_FLAGS)
 
-    # An imported Cosmos preset keeps the compatibility semantics it was authored with.
-    if cs.preset_compat:
+    # A scatter imported from a .vrscene keeps the compatibility values written in the file, and an
+    # imported Cosmos preset keeps the compatibility semantics it was authored with.
+    if cs.compat.use_override:
+        params.update({name: getattr(cs.compat, name) for name in COMPAT_FLAGS})
+    elif cs.preset_compat:
         params.update(PRESET_COMPAT_FLAGS)
 
     if forPreview:

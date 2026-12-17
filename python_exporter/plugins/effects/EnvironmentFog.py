@@ -3,16 +3,15 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 from vray_blender.exporting import node_export as commonNodesExport, light_export
-from vray_blender.exporting.tools import *
-from vray_blender.lib.defs import *
+from vray_blender.exporting.tools import getInputSocketByAttr
+from vray_blender.exporting.plugin_tracker import getObjTrackId
+from vray_blender.lib.defs import AttrPlugin, NodeContext, PluginDesc
 from vray_blender.lib.names import Names
 from vray_blender.lib import plugin_utils
-from vray_blender.lib.defs import NodeContext, PluginDesc
 from vray_blender.exporting.light_export import getLightMeshInstanceNames
 from vray_blender.nodes.specials.selector import resolveSelectorNode
 from vray_blender.nodes.utils import getObjectsFromSelector, getNodeOfPropGroup
 
-from vray_blender.bin import VRayBlenderLib as vray
 
 plugin_utils.loadPluginOnModule(globals(), __name__)
 

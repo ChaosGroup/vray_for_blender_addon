@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Tweak Pattern in Viewport: the tiles of the pattern, and the mouse pointer that drags them in the viewport. Drawn on a 16 x 16 pixel grid, so that it stays sharp at the size Blender shows it. -->
+<svg version="1.1" xmlns="http://www.w3.org/2000/svg" x="0px" y="0px" viewBox="0 0 32 32" xml:space="preserve" shape-rendering="crispEdges">
+	<path fill="#FFFFFF" d="M0,0 H12 V2 H0 Z M14,0 H26 V2 H14 Z M0,2 H12 V4 H0 Z M14,2 H26 V4 H14 Z M0,4 H12 V6 H0 Z M14,4 H26 V6 H14 Z M0,6 H12 V8 H0 Z M14,6 H26 V8 H14 Z M0,8 H12 V10 H0 Z M14,8 H26 V10 H14 Z M0,10 H12 V12 H0 Z M14,10 H26 V12 H14 Z M0,14 H12 V16 H0 Z M0,16 H12 V18 H0 Z M0,18 H12 V20 H0 Z M18,18 H20 V20 H18 Z M0,20 H12 V22 H0 Z M18,20 H22 V22 H18 Z M0,22 H12 V24 H0 Z M18,22 H24 V24 H18 Z M0,24 H12 V26 H0 Z M18,24 H26 V26 H18 Z M18,26 H28 V28 H18 Z M18,28 H24 V30 H18 Z M18,30 H20 V32 H18 Z M22,30 H26 V32 H22 Z"/>
+	<path fill="#FFFFFF" opacity="0.5" d="M14,14 H26 V16 H14 Z M14,16 H16 V18 H14 Z M14,18 H16 V20 H14 Z M14,20 H16 V22 H14 Z M14,22 H16 V24 H14 Z M14,24 H16 V26 H14 Z"/>
+</svg>

@@ -1,6 +1,6 @@
 
 {
-    "Desciption" : "RenderChannelSheenReflection",
+    "Description" : "RenderChannelSheenReflection",
     "ID" : "RenderChannelSheenReflection",
     "Name" : "Render Channel Sheen Reflection",
     "Parameters" : 

@@ -8,6 +8,9 @@ from vray_blender.lib.defs import ExporterContext
 
 plugin_utils.loadPluginOnModule(globals(), __name__)
 
+def widgetDrawPresets(context, layout, propGroup, widget):
+    layout.menu("VRAY_MT_fur_presets", text="", icon='PRESET')
+
 def getGeomHairPluginName(furObjName: str, meshObjName: str):
     return f"VRayFur@{furObjName}_{meshObjName}"
 

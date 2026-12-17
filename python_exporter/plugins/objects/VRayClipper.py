@@ -5,7 +5,6 @@
 import bpy
 from vray_blender.lib import plugin_utils
 from vray_blender.lib.condition_processor import evaluateCondition
-from vray_blender.lib.defs import ExporterContext
 plugin_utils.loadPluginOnModule(globals(), __name__)
 
 def drawMaterialID(context: bpy.types.Context, layout: bpy.types.UILayout, propGroup, widgetAttr):

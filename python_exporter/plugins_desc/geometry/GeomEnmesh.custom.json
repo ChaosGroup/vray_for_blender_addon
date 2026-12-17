@@ -1,0 +1,518 @@
+{
+    "Description": "GeomEnmesh",
+    "ID": "GeomEnmesh",
+    "Name": "V-Ray Enmesh",
+    "Parameters": [
+        {
+            "attr": "source_object",
+            "type": "TEMPLATE",
+            "desc": "The object whose surface the reference geometry is tiled over",
+            "options": {
+                "template": {
+                    "type": "templateSingleObjectSelect",
+                    "args": {
+                        "filter_function": "filterEnmeshSourceObject"
+                    }
+                }
+            }
+        },
+        {
+            "attr": "ref_objects",
+            "type": "TEMPLATE",
+            "desc": "The objects tiled over the surface",
+            "options": {
+                "template": {
+                    "type": "templateMultiObjectSelect",
+                    "custom_exporter": true,
+                    "args": {
+                        "filter_function": "filterEnmeshRefObject",
+                        "bound_property": "ref_nodes"
+                    }
+                }
+            }
+        },
+        {
+            "attr": "cropbox_x",
+            "default": 1.0,
+            "desc": "Crop box size along the X axis",
+            "update": "onUpdateEnmeshCropBox",
+            "ui": {
+                "min": 0.0001,
+                "soft_max": 20,
+                "spin_step": 0.01,
+                "display_name": "Crop Box Size X"
+            }
+        },
+        {
+            "attr": "cropbox_y",
+            "default": 1.0,
+            "desc": "Crop box size along the Y axis",
+            "update": "onUpdateEnmeshCropBox",
+            "ui": {
+                "min": 0.0001,
+                "soft_max": 20,
+                "spin_step": 0.01,
+                "display_name": "Crop Box Size Y"
+            }
+        },
+        {
+            "attr": "cropbox_z",
+            "default": 1.0,
+            "desc": "Crop box size along the Z axis",
+            "update": "onUpdateEnmeshCropBox",
+            "ui": {
+                "min": 0.0001,
+                "soft_max": 20,
+                "spin_step": 0.01,
+                "display_name": "Crop Box Size Z"
+            }
+        },
+        {
+            "attr": "lock_cropbox_aspect_ratio",
+            "type": "BOOL",
+            "default": false,
+            "desc": "Resize all crop box dimensions together, keeping their proportions",
+            "update": "onUpdateEnmeshCropBoxLock",
+            "options": {
+                "derived": true,
+                "animatable": false
+            },
+            "ui": {
+                "display_name": "Lock Crop Box Aspect Ratio"
+            }
+        },
+        {
+            "attr": "cropbox_aspect_y",
+            "type": "FLOAT",
+            "default": 1.0,
+            "desc": "Crop box Y size relative to X, kept while the crop box aspect ratio is locked",
+            "options": {
+                "derived": true,
+                "animatable": false
+            }
+        },
+        {
+            "attr": "cropbox_aspect_z",
+            "type": "FLOAT",
+            "default": 1.0,
+            "desc": "Crop box Z size relative to X, kept while the crop box aspect ratio is locked",
+            "options": {
+                "derived": true,
+                "animatable": false
+            }
+        },
+        {
+            "attr": "height",
+            "default": 100.0,
+            "desc": "Height of the tiled layer as a percentage of the crop box height. 100% keeps the original height of the reference geometry",
+            "subtype": "PERCENTAGE",
+            "options": {
+                "value_conv_factor": 1
+            },
+            "ui": {
+                "min": 0.0,
+                "soft_max": 100.0
+            }
+        },
+        {
+            "attr": "height_offset",
+            "default": 100.0,
+            "desc": "Where the tiles sit on the surface: 100% on top of it, 50% centered on it, 0% sunk in. The share of the tiled layer's height that lies above the surface",
+            "subtype": "PERCENTAGE",
+            "options": {
+                "value_conv_factor": 1
+            },
+            "ui": {
+                "min": 0.0,
+                "soft_max": 100.0
+            }
+        },
+        {
+            "attr": "flip_u",
+            "desc": "Mirror the tiles along U on the surface"
+        },
+        {
+            "attr": "flip_v",
+            "desc": "Mirror the tiles along V on the surface"
+        },
+        {
+            "attr": "use_mesh_ids",
+            "desc": "Shade the tiles with the material IDs of the reference objects, for multi-material setups. Off: use those of the surface",
+            "ui": {
+                "display_name": "Use Mesh Material IDs"
+            }
+        },
+        {
+            "attr": "use_mesh_uvw_mapping",
+            "desc": "Texture the tiles with the UVW mapping of the reference objects. Off: use that of the surface",
+            "ui": {
+                "display_name": "Use Mesh UVW Mapping"
+            }
+        },
+        {
+            "attr": "fit_box_button",
+            "type": "INT",
+            "desc": "Dummy property for the crop box fit button",
+            "default": 0,
+            "options": {
+                "derived": true
+            }
+        },
+        {
+            "attr": "rep_u",
+            "default": 5.0,
+            "update": "onUpdateEnmeshTiling",
+            "ui": {
+                "min": 0.0001,
+                "soft_max": 20,
+                "spin_step": 0.1,
+                "display_name": "Tiling U"
+            }
+        },
+        {
+            "attr": "rep_v",
+            "default": 5.0,
+            "update": "onUpdateEnmeshTiling",
+            "ui": {
+                "min": 0.0001,
+                "soft_max": 20,
+                "spin_step": 0.1,
+                "display_name": "Tiling V"
+            }
+        },
+        {
+            "attr": "tiling_mode",
+            "type": "ENUM",
+            "default": "0",
+            "items": [
+                [ "0", "Repeat", "Repeat the tile a number of times across a unit of the surface's UV space" ],
+                [ "1", "Tile Size", "Give each tile a size in the scene, whatever the scale of the surface's UVs" ],
+                [ "2", "Crop Box", "Tile at the size of the crop box, so that the reference geometry keeps the size it was modeled at" ]
+            ],
+            "desc": "How the size of the tiles on the surface is set",
+            "options": {
+                "derived": true,
+                "animatable": false
+            },
+            "ui": {
+                "display_name": "Tiling Mode"
+            }
+        },
+        {
+            "attr": "tile_size_u",
+            "type": "FLOAT",
+            "default": 1.0,
+            "desc": "The size of a tile along U on the surface",
+            "update": "onUpdateEnmeshTileSize",
+            "options": {
+                "derived": true
+            },
+            "ui": {
+                "min": 0.0001,
+                "soft_max": 10,
+                "spin_step": 0.01,
+                "quantityType": "distance",
+                "display_name": "Tile Size U"
+            }
+        },
+        {
+            "attr": "tile_size_v",
+            "type": "FLOAT",
+            "default": 1.0,
+            "desc": "The size of a tile along V on the surface",
+            "update": "onUpdateEnmeshTileSize",
+            "options": {
+                "derived": true
+            },
+            "ui": {
+                "min": 0.0001,
+                "soft_max": 10,
+                "spin_step": 0.01,
+                "quantityType": "distance",
+                "display_name": "Tile Size V"
+            }
+        },
+        {
+            "attr": "tile_size_aspect",
+            "type": "FLOAT",
+            "default": 1.0,
+            "desc": "V tile size relative to U, kept while the UV tiling aspect ratio is locked",
+            "options": {
+                "derived": true,
+                "animatable": false
+            }
+        },
+        {
+            "attr": "lock_uv_tiling_aspect_ratio",
+            "type": "BOOL",
+            "default": false,
+            "desc": "Change the U and V tiling together, keeping their proportions",
+            "update": "onUpdateEnmeshTilingLock",
+            "options": {
+                "derived": true,
+                "animatable": false
+            },
+            "ui": {
+                "display_name": "Lock UV Tiling Aspect Ratio"
+            }
+        },
+        {
+            "attr": "uv_tiling_aspect",
+            "type": "FLOAT",
+            "default": 1.0,
+            "desc": "V tiling relative to U, kept while the UV tiling aspect ratio is locked",
+            "options": {
+                "derived": true,
+                "animatable": false
+            }
+        },
+        {
+            "attr": "rotation",
+            "ui": {
+                "spin_step": 1.0
+            }
+        },
+        {
+            "attr": "offset_u",
+            "ui": {
+                "soft_min": 0.0,
+                "soft_max": 1.0,
+                "spin_step": 0.01
+            }
+        },
+        {
+            "attr": "offset_v",
+            "ui": {
+                "soft_min": 0.0,
+                "soft_max": 1.0,
+                "spin_step": 0.01
+            }
+        },
+        {
+            "attr": "random_offset_u",
+            "ui": {
+                "min": 0.0,
+                "max": 1.0,
+                "spin_step": 0.01
+            }
+        },
+        {
+            "attr": "random_offset_v",
+            "ui": {
+                "min": 0.0,
+                "max": 1.0,
+                "spin_step": 0.01
+            }
+        },
+        {
+            "attr": "use_rotation_step",
+            "desc": "Turn the tiles at random by whole steps around the circle, rather than by any angle up to Random Rotation",
+            "ui": {
+                "display_name": "Use Random Rotation Steps"
+            }
+        },
+        {
+            "attr": "rotation_steps",
+            "type": "INT",
+            "default": 1,
+            "desc": "The number of steps the circle is split into, each tile turning by a random number of them. 4 turns the tiles by 0, 90, 180 or 270 degrees",
+            "options": {
+                "derived": true
+            },
+            "ui": {
+                "min": 1,
+                "soft_max": 24
+            }
+        },
+        {
+            "attr": "random_rotation",
+            "desc": "The largest angle the tiles are turned by at random, either way",
+            "ui": {
+                "min": 0.0,
+                "max": 360.0,
+                "spin_step": 1.0,
+                "quantityType": "angle",
+                "units": "degrees"
+            }
+        },
+        {
+            "attr": "flip_axis",
+            "default": "2",
+            "desc": "The axis of the reference objects that points away from the surface. Use Y Up for references modeled Y-up",
+            "items": [
+                ["0", "None", "No axis correction: the Z axis of the reference objects points away from the surface"],
+                ["1", "Automatic", "The up axis of the scene, which is Z in Blender"],
+                ["2", "Z Up", "The Z axis of the reference objects points away from the surface"],
+                ["3", "Y Up", "The Y axis of the reference objects points away from the surface"]
+            ],
+            "ui": {
+                "display_name": "Up Axis"
+            }
+        },
+        {
+            "attr": "map_channel",
+            "default": -1
+        },
+        {
+            "attr": "map_channel_name",
+            "desc": "The UV map of the surface the reference geometry is laid out in. Empty means the first one"
+        }
+    ],
+    "Widget": {
+        "widgets": [
+            {
+                "layout": "ROLLOUT",
+                "name": "general",
+                "label": "General",
+                "default_closed": false,
+                "attrs": [
+                    {
+                        "name": "source_object",
+                        "label": "Surface"
+                    },
+                    {
+                        "layout": "SEPARATOR"
+                    },
+                    {
+                        "layout": "ROLLOUT",
+                        "name": "reference_objects",
+                        "label": "Reference Objects",
+                        "default_closed": false,
+                        "attrs": [
+                            {
+                                "name": "ref_objects",
+                                "list_label": "Objects List"
+                            }
+                        ]
+                    },
+                    {
+                        "layout": "SEPARATOR"
+                    },
+                    {
+                        "name": "cropbox_x",
+                        "custom_draw": "drawEnmeshCropBox"
+                    },
+                    {
+                        "name": "fit_box_button",
+                        "custom_draw": "drawEnmeshFitBoxButton"
+                    }
+                ]
+            },
+            {
+                "layout": "ROLLOUT",
+                "name": "surface",
+                "label": "Surface Parameters",
+                "default_closed": false,
+                "attrs": [
+                    {
+                        "name": "map_channel_name",
+                        "label": "UV Map",
+                        "custom_draw": "drawEnmeshUVMap"
+                    },
+                    {
+                        "layout": "SEPARATOR"
+                    },
+                    {
+                        "name": "tiling_mode",
+                        "custom_draw": "drawEnmeshTilingMode"
+                    },
+                    {
+                        "layout": "CUSTOM",
+                        "custom_draw": "drawEnmeshUVGrid",
+                        "rows": [
+                            "rep",
+                            "offset"
+                        ]
+                    },
+                    {
+                        "name": "rotation"
+                    },
+                    {
+                        "layout": "CUSTOM",
+                        "custom_draw": "drawEnmeshTweakButton"
+                    },
+                    {
+                        "layout": "SEPARATOR"
+                    },
+                    {
+                        "name": "height"
+                    },
+                    {
+                        "name": "height_offset"
+                    },
+                    {
+                        "layout": "CUSTOM",
+                        "custom_draw": "drawEnmeshUVGrid",
+                        "rows": [
+                            "random_offset"
+                        ]
+                    },
+                    {
+                        "name": "random_rotation",
+                        "custom_draw": "drawEnmeshRandomRotation"
+                    },
+                    {
+                        "layout": "SEPARATOR"
+                    },
+                    {
+                        "name": "use_mesh_ids",
+                        "custom_draw": "drawEnmeshUseMesh"
+                    }
+                ]
+            }
+        ],
+        "npanel": [
+            {
+                "layout": "COLUMN",
+                "attrs": [
+                    {
+                        "name": "source_object",
+                        "label": "Surface",
+                        "highlight": false
+                    },
+                    {
+                        "name": "cropbox_x",
+                        "custom_draw": "drawEnmeshCropBox"
+                    },
+                    {
+                        "layout": "SEPARATOR"
+                    },
+                    {
+                        "name": "fit_box_button",
+                        "custom_draw": "drawEnmeshFitBoxButton"
+                    },
+                    {
+                        "layout": "SEPARATOR"
+                    },
+                    {
+                        "name": "tiling_mode",
+                        "custom_draw": "drawEnmeshTilingMode"
+                    },
+                    {
+                        "layout": "CUSTOM",
+                        "custom_draw": "drawEnmeshUVGrid",
+                        "rows": [
+                            "rep"
+                        ]
+                    },
+                    {
+                        "layout": "CUSTOM",
+                        "custom_draw": "drawEnmeshTweakButton"
+                    },
+                    {
+                        "layout": "SEPARATOR"
+                    },
+                    {
+                        "name": "height"
+                    },
+                    {
+                        "name": "height_offset"
+                    }
+                ]
+            }
+        ]
+    },
+    "Options": {
+        "excluded_parameters": [ "obj_scale" ]
+    }
+}

@@ -6,7 +6,6 @@ import bpy
 import time
 
 from vray_blender.bin import VRayBlenderLib as vray
-from vray_blender.lib.mixin import VRayOperatorBase
 from vray_blender.debug import printError
 
 # Redraw interval for refreshing the status text while no image is arriving.
@@ -55,7 +54,7 @@ def switchViewTransformToStandard():
     try:
         changed |= _setIfChanged(scene.display_settings, 'display_device', "sRGB")
         changed |= _setIfChanged(scene.view_settings, 'view_transform', 'Standard')
-    except:
+    except Exception:
         printError("Failed to reset Blender color corrections. The viewport and VFB may differ.")
 
     changed |= _setIfChanged(scene.view_settings, 'exposure', 0.0)
@@ -79,63 +78,45 @@ def restoreViewTransform():
             _setIfChanged(scene.display_settings, 'display_device', saved['display_device'])
 
 
-class VRay_OT_draw_viewport_timer(VRayOperatorBase):
-    """ A modal operator which will periodically check for new rendered images and
-        trigger a viewport redraw operation.
-    """
-    bl_idname   = "vray.draw_viewport_timer"
-    bl_label    = "V-Ray Draw Viewport Timer Operator"
-    bl_options  = {'INTERNAL'}
-
-    _timer = None
-    _fps = 30
-    _lastStatusRedraw = 0.0
-
-    def modal(self, context, event):
-        if event.type == 'TIMER':
-            from vray_blender.engine.renderer_ipr_viewport import VRayRendererIprViewport
-
-            if not VRayRendererIprViewport.isActive():
-                # Returning the color correction (view transform) setting to its previous state.
-                # The switch itself is made by the renderer when it is created; only the restore
-                # is driven from here, as this is the context in which the render is seen to end.
-                restoreViewTransform()
-                # Blender calls cancel() only on cancel, so FINISHED has to remove the timer itself.
-                context.window_manager.event_timer_remove(self._timer)
-                return {'FINISHED'}
-
-            renderer = VRayRendererIprViewport.getActiveRenderer()
-            instance = VRayRendererIprViewport.getActiveInstance()
-
-            if vray.imageWasUpdated(renderer):
-                if instance is not None:
-                    instance._imageUpdatePending = True
-
-                    # imageWasUpdated() consumes the flag, so a lost redraw leaves the image
-                    # unshown until something else repaints. context.area follows the mouse in a
-                    # modal operator, so it is None as soon as the cursor leaves the viewport -
-                    # tagging it would drop the last frame of every render.
-                    instance.tagRedraw()
-            elif instance is not None and instance.drawData is None:
-                # No images arrive during long stages, so nothing else would trigger the redraw
-                # that refreshes the status text.
-                now = time.perf_counter()
-                if now - self._lastStatusRedraw >= STATUS_REDRAW_INTERVAL:
-                    self._lastStatusRedraw = now
-                    instance.tagRedraw()
-
-        return {'PASS_THROUGH'}
+_FPS = 30
+_lastStatusRedraw = 0.0
 
 
-    def execute(self, context):
-        wm = context.window_manager
-        self._timer = wm.event_timer_add(1.0 / self._fps, window=context.window)
-        wm.modal_handler_add(self)
+def _drawViewportTick():
+    """ Checks for new rendered images and triggers a viewport redraw, until the viewport render ends. """
+    global _lastStatusRedraw
+    from vray_blender.engine.renderer_ipr_viewport import VRayRendererIprViewport
 
-        # Tell Blender the operator will continue execution
-        return {'RUNNING_MODAL'}
+    if not VRayRendererIprViewport.isActive():
+        # Returning the color correction (view transform) setting to its previous state.
+        # The switch itself is made by the renderer when it is created; only the restore
+        # is driven from here, as this is the context in which the render is seen to end.
+        restoreViewTransform()
+        return None
+
+    renderer = VRayRendererIprViewport.getActiveRenderer()
+    instance = VRayRendererIprViewport.getActiveInstance()
+
+    # Normally view_draw has already taken the image, because the renderer tags the engine for
+    # redraw when it arrives. This catches the rare case where that tag is lost.
+    if vray.imageWasUpdated(renderer):
+        if instance is not None:
+            instance._imageUpdatePending = True
+
+            # imageWasUpdated() consumes the flag, so a lost redraw leaves the image
+            # unshown until something else repaints.
+            instance.tagRedraw()
+    elif instance is not None and instance.drawData is None:
+        # No images arrive during long stages, so nothing else would trigger the redraw
+        # that refreshes the status text.
+        now = time.perf_counter()
+        if now - _lastStatusRedraw >= STATUS_REDRAW_INTERVAL:
+            _lastStatusRedraw = now
+            instance.tagRedraw()
+
+    return 1.0 / _FPS
 
 
-    def cancel(self, context):
-        wm = context.window_manager
-        wm.event_timer_remove(self._timer)
+def startDrawPoller():
+    if not bpy.app.timers.is_registered(_drawViewportTick):
+        bpy.app.timers.register(_drawViewportTick, first_interval=1.0 / _FPS)

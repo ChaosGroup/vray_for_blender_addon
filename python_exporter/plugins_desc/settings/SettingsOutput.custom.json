@@ -71,15 +71,6 @@
             }
         },
         {
-            "attr": "output_overwrite_warn",
-            "default": true,
-            "desc": "Show warning dialog when rendered images will be overwritten",
-            "type": "BOOL",
-            "options": {
-                "derived": true
-            }
-        },
-        {
             "attr": "resumable_rendering",
             "default": false,
             "desc": "Saves the rendering progress or resumes rendering if a resumable file is found",
@@ -111,7 +102,7 @@
         }
     ],
     "Options": {
-        "excluded_parameters": [],
+        "excluded_parameters": ["film_offset_x", "film_offset_y"],
         "animatable": false
     }
 }

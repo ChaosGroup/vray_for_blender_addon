@@ -15,7 +15,7 @@ from vray_blender.lib.mixin import VRayOperatorBase
 from vray_blender.nodes.utils import getLightOutputNode
 from vray_blender.nodes.operators.wrangler.merge import _MODE_ITEMS
 from vray_blender.nodes.operators.wrangler.poll import (
-    isVrayEditor, hasEditTree,
+    isVrayEditor, hasTree,
 )
 
 
@@ -48,7 +48,7 @@ def drawWranglerLayout(layout, context):
     layout.separator()
 
     # Tree-specific quick-setup section.
-    ntree    = context.space_data.edit_tree if hasEditTree(context) else None
+    ntree    = context.space_data.edit_tree if hasTree(context) else None
     treeType = getattr(getattr(ntree, 'vray', None), 'tree_type', '') if ntree else ''
 
     if treeType == 'MATERIAL':
@@ -109,7 +109,7 @@ class VRAY_OT_WR_menu_popup(VRayOperatorBase):
     def poll(cls, context):
         # Real poll so Blender skips this keymap entry in non-V-Ray editors
         # and falls through to Node Wrangler's Shift+W correctly.
-        return isVrayEditor(context) and hasEditTree(context)
+        return isVrayEditor(context) and hasTree(context)
 
     def invoke(self, context, event):
         bpy.ops.wm.call_menu('INVOKE_DEFAULT', name=VRAY_MT_WR_menu.bl_idname)
@@ -122,7 +122,7 @@ class VRAY_MT_WR_menu(bpy.types.Menu):
 
     @classmethod
     def poll(cls, context):
-        return isVrayEditor(context) and hasEditTree(context)
+        return isVrayEditor(context) and hasTree(context)
 
     def draw(self, context):
         # Popup menus default to EXEC_* dispatch; force INVOKE so file-browser

@@ -79,12 +79,23 @@ def referencedModelTrackIds(exporterCtx) -> set:
         from chaos_scatter import resolve
     except ImportError:
         return set()
+
+    # Interactive updates skip the walk while no carrier exists and none was added or updated
+    carrierIds = exporterCtx.persistedState.scatterCarrierIds
+    fullSync = (not exporterCtx.interactive) or exporterCtx.fullExport or exporterCtx.allObjectsChanged
+    noCarriers = (carrierIds is not None) and (not carrierIds)
+    if noCarriers and not fullSync and not any(tools.isObjectChaosScatter(o) for o in exporterCtx.dgUpdatedObjects):
+        return set()
+
     ids = set()
+    carrierIds = set()
     for carrier in exporterCtx.allObjects:
         if tools.isObjectChaosScatter(carrier):
+            carrierIds.add(getObjTrackId(carrier))
             for item in carrier.chaos_scatter.models:
                 if item.source_type == 'COLLECTION':
                     ids.update(getObjTrackId(obj) for obj in resolve.modelObjects(item))
+    exporterCtx.persistedState.scatterCarrierIds = carrierIds
     return ids
 
 
@@ -467,15 +478,14 @@ def _colorListValue(colors) -> AttrListValue:
 
 def _fillFalloffCurves(cs, scatterDesc: PluginDesc):
     """ Both falloff curves. Decoding is shared with the preview. """
-    from chaos_scatter.curves import parseFalloffData
-    from chaos_scatter.params import FALLOFF_INTERP_LINEAR
+    from chaos_scatter.curves import parseFalloffData, parseFalloffInterp
 
     for attr, data in (("surface_altitude_limit_falloff_curve",
                         cs.surface.surface_altitude_limit_falloff_data),
                        ("look_at_falloff_curve", cs.look_at.look_at_falloff_data)):
         curve = parseFalloffData(data)
         scatterDesc.setAttribute(attr, _vectorListValue(curve) if curve else [])
-        scatterDesc.setAttribute(attr + "_interp", FALLOFF_INTERP_LINEAR)
+        scatterDesc.setAttribute(attr + "_interp", parseFalloffInterp(data))
 
 
 def _fillLookAt(geomExporter, cs, scatterDesc: PluginDesc, objName: str, objTrackId: int):

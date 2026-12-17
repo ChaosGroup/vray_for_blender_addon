@@ -1,6 +1,6 @@
 
 {
-    "Desciption" : "PhxShaderFoam",
+    "Description" : "PhxShaderFoam",
     "ID" : "PhxShaderFoam",
     "Name" : "Phx Shader Foam",
     "Parameters" : 

@@ -9,7 +9,7 @@ import bpy
 
 from vray_blender import debug
 from vray_blender.engine.vfb_event_handler import VfbEventHandler
-from vray_blender.lib import lib_utils
+from vray_blender.lib import blender_utils, lib_utils
 from vray_blender.lib.attribute_utils import getSettingsOutputImgFormatAttrDesc
 from vray_blender.lib.defs import ProdRenderMode
 from vray_blender.ui import classes
@@ -80,10 +80,7 @@ class VRayBatchBakeItem(bpy.types.PropertyGroup):
         update = _fixSquareResolution
     )
 
-    if bpy.app.version >= (4, 5, 0):
-        pathOptions = {'PATH_SUPPORTS_BLEND_RELATIVE'}
-    else:
-        pathOptions = set()
+    pathOptions = {'PATH_SUPPORTS_BLEND_RELATIVE'}
 
     img_dir: bpy.props.StringProperty(
         name    = "Directory Path",
@@ -292,7 +289,7 @@ class VRAY_OT_batch_bake(VRayOperatorBase):
         self.errorType = __class__._ErrorType.NoError
         clearSessionExpander()
 
-        if not context.scene.vray.SettingsOutput.output_overwrite_warn:
+        if not blender_utils.getVRayPreferences(context).output_overwrite_warn:
             return True
 
         frame = context.scene.frame_current
@@ -351,6 +348,7 @@ class VRAY_OT_batch_bake(VRayOperatorBase):
         self._updateSceneSettings(context)
         self._currentIndex = 0
         self._waitingForRender = False
+        self._lastTimerDuration = 0.0
 
         wm = context.window_manager
         self._timer = wm.event_timer_add(0.5, window=context.window)
@@ -363,11 +361,17 @@ class VRAY_OT_batch_bake(VRayOperatorBase):
         layout = self.layout
         layout.label(text="One or more existing bake output files will be overwritten.")
         layout.label(text="Proceed?")
-        layout.prop(context.scene.vray.SettingsOutput, "output_overwrite_warn", text="Always ask me.")
+        layout.prop(blender_utils.getVRayPreferences(context), "output_overwrite_warn", text="Always ask me.")
 
 
     def modal(self, context: bpy.types.Context, event: bpy.types.Event):
-        match event.type:
+        if self._timer.time_duration != self._lastTimerDuration:
+            self._lastTimerDuration = self._timer.time_duration
+            eventType = 'TIMER'
+        else:
+            eventType = event.type if event.value == 'PRESS' else ''
+
+        match eventType:
             case 'TIMER':
                 from vray_blender.engine.render_engine import VRayRenderEngine
                 from vray_blender.engine.renderer_prod import VRayRendererProd
@@ -428,9 +432,8 @@ class VRAY_OT_batch_bake(VRayOperatorBase):
 
         baked = 0
 
-        for item in self._items:
+        for obj, dataSrc in self._items:
             try:
-                obj, dataSrc = item
                 if self._startBake(context, obj, dataSrc, block=True):
                     baked += 1
 

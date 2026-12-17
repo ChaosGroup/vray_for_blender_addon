@@ -56,7 +56,11 @@
         },
         {
             "attr" : "result_alpha",
-            "default" : 1.0
+            "default" : 1.0,
+            "ui" : {
+                "min" : 0.0,
+                "soft_max" : 1.0
+            }
         },
         {
             "attr": "result",

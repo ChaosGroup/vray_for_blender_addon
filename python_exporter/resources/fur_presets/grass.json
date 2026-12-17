@@ -1,0 +1,1629 @@
+{
+ "meters_scale": 0.01,
+ "presets": [
+  {
+   "id": "GRASS",
+   "label": "Grass",
+   "tooltip": "Lawn grass with 12 cm blades",
+   "fur": "Grass Fur",
+   "material": "Grass",
+   "plugins": [
+    {
+     "ID": "UVWGenChannel",
+     "Name": "Grass UVW",
+     "Attributes": {
+      "uvw_channel": -1,
+      "wrap_mode": 1
+     }
+    },
+    {
+     "ID": "UVWGenChannel",
+     "Name": "Grass UVW 2",
+     "Attributes": {
+      "uvw_channel": -1,
+      "wrap_mode": 1
+     }
+    },
+    {
+     "ID": "GeomHair",
+     "Name": "Grass Fur",
+     "Attributes": {
+      "distribution": 1,
+      "perArea": 1.8,
+      "length_base": 12.0,
+      "thickness_base": 0.3,
+      "gravity_base": -3.0,
+      "gravity_vector": [
+       0.0,
+       0.0,
+       1.0
+      ],
+      "bend": 0.5,
+      "taper": 0.9,
+      "dir_var": 0.4,
+      "length_var": 0.67,
+      "thickness_var": 0.2,
+      "gravity_var": 0.3,
+      "curl_radius_var": 0.2,
+      "hair_knots": 5,
+      "flat_normals": 1,
+      "map_channel": -1,
+      "initial_direction_tex": "Grass Tri-Planar_Direction",
+      "density_tex": "Grass density_tex",
+      "bend_direction_tex": "Grass Tri-Planar_Direction"
+     }
+    },
+    {
+     "ID": "MtlSingleBRDF",
+     "Name": "Grass",
+     "Attributes": {
+      "allow_negative_colors": 1,
+      "brdf": "Grass Base"
+     }
+    },
+    {
+     "ID": "TexAColorOp",
+     "Name": "Grass Base Diffuse",
+     "Attributes": {
+      "color_a": "Grass Strand Sampler",
+      "mult_a": 1.8,
+      "color_b": [
+       0.06766963200000002,
+       0.17877715200000005,
+       0.0256344768,
+       1.0
+      ],
+      "mult_b": 1.0
+     }
+    },
+    {
+     "ID": "BRDFHair4",
+     "Name": "Grass Base",
+     "Attributes": {
+      "melanin": 0.0,
+      "glint_strength": 0.0,
+      "glint_variation": 0.0,
+      "glitter_strength": 0.0,
+      "primary_glossiness_boost": 0.0,
+      "diffuse_amount": 0.5,
+      "glossiness": 0.7,
+      "softness": 0.2,
+      "primary_tint": [
+       0.7612833600000002,
+       1.0,
+       0.288387864,
+       1.0
+      ],
+      "transmission_tint": [
+       0.06766963200000002,
+       0.17877715200000005,
+       0.0256344768,
+       1.0
+      ],
+      "diffuse_color": "Grass Base Diffuse::sum",
+      "secondary_tint": [
+       0.8514000000000002,
+       0.8514000000000002,
+       0.8514000000000002,
+       1.0
+      ]
+     }
+    },
+    {
+     "ID": "UVWGenChannel",
+     "Name": "Grass UVW 3",
+     "Attributes": {
+      "uvw_channel": -1,
+      "wrap_mode": 1
+     }
+    },
+    {
+     "ID": "BitmapBuffer",
+     "Name": "Grass Bitmap",
+     "Attributes": {
+      "transfer_function": 0,
+      "filter_type": 5,
+      "file": "maps/noise_05_bump.jpg"
+     }
+    },
+    {
+     "ID": "BitmapBuffer",
+     "Name": "Grass Bitmap 2",
+     "Attributes": {
+      "transfer_function": 2,
+      "filter_type": 5,
+      "file": "maps/Grass_Color_03.jpg"
+     }
+    },
+    {
+     "ID": "TexTriPlanar",
+     "Name": "Grass Tri-Planar_Direction",
+     "Attributes": {
+      "size": 600.0,
+      "blend": 0.1,
+      "random_mode": 1,
+      "texture_x": "Grass Bitmap_Direction"
+     }
+    },
+    {
+     "ID": "TexBitmap",
+     "Name": "Grass Bitmap 3",
+     "Attributes": {
+      "color_offset": [
+       0.0,
+       0.0,
+       0.0,
+       1.0
+      ],
+      "uvwgen": "Grass UVW",
+      "bitmap": "Grass Bitmap 2"
+     }
+    },
+    {
+     "ID": "TexBitmap",
+     "Name": "Grass Bitmap_Density",
+     "Attributes": {
+      "color_offset": [
+       0.0,
+       0.0,
+       0.0,
+       1.0
+      ],
+      "uvwgen": "Grass UVW 3",
+      "bitmap": "Grass Bitmap"
+     }
+    },
+    {
+     "ID": "TexCombineFloat",
+     "Name": "Grass density_tex",
+     "Attributes": {
+      "texture": "Grass Tri-Planar_Density"
+     }
+    },
+    {
+     "ID": "TexBitmap",
+     "Name": "Grass Bitmap_Direction",
+     "Attributes": {
+      "color_offset": [
+       0.0,
+       0.0,
+       0.0,
+       1.0
+      ],
+      "uvwgen": "Grass UVW 2",
+      "bitmap": "Grass Bitmap 4"
+     }
+    },
+    {
+     "ID": "ColorCorrection",
+     "Name": "Grass Color Correction",
+     "Attributes": {
+      "texture_map": "Grass Bitmap 3",
+      "saturation": 0.3,
+      "brightness": -0.04
+     }
+    },
+    {
+     "ID": "TexTriPlanar",
+     "Name": "Grass Tri-Planar_Density",
+     "Attributes": {
+      "size": 400.0,
+      "blend": 0.1,
+      "random_mode": 1,
+      "texture_x": "Grass Bitmap_Density"
+     }
+    },
+    {
+     "ID": "TexMaxHairInfo",
+     "Name": "Grass Strand Sampler",
+     "Attributes": {
+      "bias": 0.9,
+      "color_a": [
+       0.11,
+       0.0989757,
+       0.04978485,
+       1.0
+      ],
+      "color_b": "Grass Color Correction"
+     }
+    },
+    {
+     "ID": "BitmapBuffer",
+     "Name": "Grass Bitmap 4",
+     "Attributes": {
+      "transfer_function": 0,
+      "filter_type": 5,
+      "file": "maps/noise_02_nm.jpg"
+     }
+    }
+   ]
+  },
+  {
+   "id": "STRIPES",
+   "label": "Grass (Stripes)",
+   "tooltip": "Mown lawn with stripes, 12 cm blades",
+   "fur": "Grass (Stripes) Fur",
+   "material": "Grass (Stripes)",
+   "plugins": [
+    {
+     "ID": "UVWGenChannel",
+     "Name": "Grass (Stripes) UVW",
+     "Attributes": {
+      "uvw_channel": -1,
+      "wrap_mode": 1
+     }
+    },
+    {
+     "ID": "TexCombineColor",
+     "Name": "Grass (Stripes) secondary_specular",
+     "Attributes": {
+      "color": [
+       1.0,
+       1.0,
+       1.0,
+       1.0
+      ],
+      "texture": "Grass (Stripes) Strand Sampler#1"
+     }
+    },
+    {
+     "ID": "TexBitmap",
+     "Name": "Grass (Stripes) Bitmap_Legth",
+     "Attributes": {
+      "color_offset": [
+       0.0,
+       0.0,
+       0.0,
+       1.0
+      ],
+      "uvwgen": "Grass (Stripes) UVW 2",
+      "bitmap": "Grass (Stripes) Bitmap 4"
+     }
+    },
+    {
+     "ID": "TexTriPlanar",
+     "Name": "Grass (Stripes) Tri-Planar_Density",
+     "Attributes": {
+      "size": 10.0,
+      "blend": 0.1,
+      "random_mode": 1,
+      "texture_x": "Grass (Stripes) Bitmap_Density"
+     }
+    },
+    {
+     "ID": "TexCombineFloat",
+     "Name": "Grass (Stripes) density_tex",
+     "Attributes": {
+      "texture": "Grass (Stripes) Tri-Planar_Density"
+     }
+    },
+    {
+     "ID": "TexTriPlanar",
+     "Name": "Grass (Stripes) Tri-Planar_Length",
+     "Attributes": {
+      "size": 500.0,
+      "blend": 0.1,
+      "random_mode": 1,
+      "texture_x": "Grass (Stripes) Bitmap_Legth"
+     }
+    },
+    {
+     "ID": "TexMaxHairInfo",
+     "Name": "Grass (Stripes) Strand Sampler#1",
+     "Attributes": {
+      "bias": 0.8,
+      "color_a": [
+       0.0,
+       0.0,
+       0.0,
+       1.0
+      ],
+      "output": 1
+     }
+    },
+    {
+     "ID": "BitmapBuffer",
+     "Name": "Grass (Stripes) Bitmap",
+     "Attributes": {
+      "transfer_function": 2,
+      "filter_type": 5,
+      "file": "maps/Grass_Color_04.jpg"
+     }
+    },
+    {
+     "ID": "BitmapBuffer",
+     "Name": "Grass (Stripes) Bitmap 2",
+     "Attributes": {
+      "transfer_function": 0,
+      "filter_type": 5,
+      "file": "maps/stripes_01_nm.jpg"
+     }
+    },
+    {
+     "ID": "ColorCorrection",
+     "Name": "Grass (Stripes) Color Correction",
+     "Attributes": {
+      "texture_map": "Grass (Stripes) Bitmap 5",
+      "saturation": -0.12,
+      "hue_shift": -10.0,
+      "brightness": -0.02
+     }
+    },
+    {
+     "ID": "TexBitmap",
+     "Name": "Grass (Stripes) Bitmap_Density",
+     "Attributes": {
+      "color_offset": [
+       0.195,
+       0.195,
+       0.195,
+       1.0
+      ],
+      "uvwgen": "Grass (Stripes) UVW 3",
+      "bitmap": "Grass (Stripes) Bitmap 3"
+     }
+    },
+    {
+     "ID": "UVWGenChannel",
+     "Name": "Grass (Stripes) UVW 2",
+     "Attributes": {
+      "uvw_channel": -1,
+      "wrap_mode": 1
+     }
+    },
+    {
+     "ID": "BitmapBuffer",
+     "Name": "Grass (Stripes) Bitmap 3",
+     "Attributes": {
+      "transfer_function": 0,
+      "filter_type": 5,
+      "file": "maps/noise_02_bump.jpg"
+     }
+    },
+    {
+     "ID": "TexAColorOp",
+     "Name": "Grass (Stripes) Base Diffuse",
+     "Attributes": {
+      "color_a": "Grass (Stripes) diffuse_color",
+      "mult_a": 1.8,
+      "color_b": [
+       0.16917408,
+       0.44694288000000004,
+       0.064086192,
+       1.0
+      ],
+      "mult_b": 1.0
+     }
+    },
+    {
+     "ID": "TexAColorOp",
+     "Name": "Grass (Stripes) Base Secondary",
+     "Attributes": {
+      "color_a": "Grass (Stripes) secondary_specular",
+      "mult_a": 0.3405600000000001
+     }
+    },
+    {
+     "ID": "BRDFHair4",
+     "Name": "Grass (Stripes) Base",
+     "Attributes": {
+      "melanin": 0.0,
+      "glint_strength": 0.0,
+      "glint_variation": 0.0,
+      "glitter_strength": 0.0,
+      "primary_glossiness_boost": 0.0,
+      "diffuse_amount": 0.5,
+      "glossiness": 0.7,
+      "softness": 0.2,
+      "primary_tint": [
+       1.0,
+       1.0,
+       0.72096966,
+       1.0
+      ],
+      "transmission_tint": [
+       0.06766963200000002,
+       0.17877715200000005,
+       0.0256344768,
+       1.0
+      ],
+      "diffuse_color": "Grass (Stripes) Base Diffuse::sum",
+      "secondary_tint": "Grass (Stripes) Base Secondary::result_a"
+     }
+    },
+    {
+     "ID": "TexCombineColor",
+     "Name": "Grass (Stripes) diffuse_color",
+     "Attributes": {
+      "color": [
+       0.0134213,
+       0.234,
+       0.0115043,
+       1.0
+      ],
+      "texture_multiplier": 0.8,
+      "texture": "Grass (Stripes) Strand Sampler"
+     }
+    },
+    {
+     "ID": "BitmapBuffer",
+     "Name": "Grass (Stripes) Bitmap 4",
+     "Attributes": {
+      "transfer_function": 0,
+      "filter_type": 5,
+      "file": "maps/noise_05_bump.jpg"
+     }
+    },
+    {
+     "ID": "TexCombineFloat",
+     "Name": "Grass (Stripes) length_tex",
+     "Attributes": {
+      "texture": "Grass (Stripes) Tri-Planar_Length"
+     }
+    },
+    {
+     "ID": "TexBitmap",
+     "Name": "Grass (Stripes) Bitmap 5",
+     "Attributes": {
+      "color_offset": [
+       0.0,
+       0.0,
+       0.0,
+       1.0
+      ],
+      "uvwgen": "Grass (Stripes) UVW 4",
+      "bitmap": "Grass (Stripes) Bitmap"
+     }
+    },
+    {
+     "ID": "TexBitmap",
+     "Name": "Grass (Stripes) Bitmap_Direction",
+     "Attributes": {
+      "color_offset": [
+       0.0,
+       0.0,
+       0.0,
+       1.0
+      ],
+      "uvwgen": "Grass (Stripes) UVW",
+      "bitmap": "Grass (Stripes) Bitmap 2"
+     }
+    },
+    {
+     "ID": "MtlSingleBRDF",
+     "Name": "Grass (Stripes)",
+     "Attributes": {
+      "allow_negative_colors": 1,
+      "brdf": "Grass (Stripes) Base"
+     }
+    },
+    {
+     "ID": "TexMaxHairInfo",
+     "Name": "Grass (Stripes) Strand Sampler",
+     "Attributes": {
+      "bias": 0.9,
+      "color_a": [
+       0.314887,
+       0.28156,
+       0.134884,
+       1.0
+      ],
+      "color_b": "Grass (Stripes) Color Correction"
+     }
+    },
+    {
+     "ID": "UVWGenChannel",
+     "Name": "Grass (Stripes) UVW 3",
+     "Attributes": {
+      "uvw_channel": -1,
+      "wrap_mode": 1
+     }
+    },
+    {
+     "ID": "UVWGenChannel",
+     "Name": "Grass (Stripes) UVW 4",
+     "Attributes": {
+      "uvw_channel": -1,
+      "wrap_mode": 1
+     }
+    },
+    {
+     "ID": "GeomHair",
+     "Name": "Grass (Stripes) Fur",
+     "Attributes": {
+      "distribution": 1,
+      "perArea": 1.2,
+      "length_base": 12.0,
+      "thickness_base": 0.3,
+      "gravity_base": -3.0,
+      "gravity_vector": [
+       0.0,
+       0.0,
+       1.0
+      ],
+      "bend": 0.5,
+      "taper": 0.6,
+      "dir_var": 0.5,
+      "length_var": 0.67,
+      "thickness_var": 0.2,
+      "gravity_var": 0.3,
+      "curl_radius_var": 0.2,
+      "hair_knots": 5,
+      "flat_normals": 1,
+      "map_channel": -1,
+      "length_tex": "Grass (Stripes) length_tex",
+      "initial_direction_tex": "Grass (Stripes) Tri-Planar_Direction",
+      "density_tex": "Grass (Stripes) density_tex",
+      "bend_direction_tex": "Grass (Stripes) Tri-Planar_Direction"
+     }
+    },
+    {
+     "ID": "TexTriPlanar",
+     "Name": "Grass (Stripes) Tri-Planar_Direction",
+     "Attributes": {
+      "size": 600.0,
+      "blend": 0.1,
+      "random_mode": 1,
+      "texture_x": "Grass (Stripes) Bitmap_Direction"
+     }
+    }
+   ]
+  },
+  {
+   "id": "PATCHES",
+   "label": "Grass (Patches)",
+   "tooltip": "Patchy grass tufts on soil, up to 30 cm blades",
+   "fur": "Grass (Patches) Fur",
+   "material": "Grass (Patches)",
+   "plugins": [
+    {
+     "ID": "TexTriPlanar",
+     "Name": "Grass (Patches) Tri-Planar_Density",
+     "Attributes": {
+      "size": 600.0,
+      "blend": 0.1,
+      "random_mode": 1,
+      "texture_x": "Grass (Patches) Bitmap_Density"
+     }
+    },
+    {
+     "ID": "ColorCorrection",
+     "Name": "Grass (Patches) Color Correction",
+     "Attributes": {
+      "texture_map": "Grass (Patches) Bitmap 4",
+      "saturation": 0.48
+     }
+    },
+    {
+     "ID": "TexBitmap",
+     "Name": "Grass (Patches) Bitmap_Direction",
+     "Attributes": {
+      "color_offset": [
+       0.0,
+       0.0,
+       0.0,
+       1.0
+      ],
+      "uvwgen": "Grass (Patches) UVW",
+      "bitmap": "Grass (Patches) Bitmap"
+     }
+    },
+    {
+     "ID": "BitmapBuffer",
+     "Name": "Grass (Patches) Bitmap",
+     "Attributes": {
+      "transfer_function": 0,
+      "filter_type": 5,
+      "file": "maps/patches_02_nm.jpg"
+     }
+    },
+    {
+     "ID": "BitmapBuffer",
+     "Name": "Grass (Patches) Bitmap 2",
+     "Attributes": {
+      "transfer_function": 0,
+      "filter_type": 5,
+      "file": "maps/noise_01_bump.jpg"
+     }
+    },
+    {
+     "ID": "UVWGenChannel",
+     "Name": "Grass (Patches) UVW",
+     "Attributes": {
+      "uvw_channel": -1,
+      "wrap_mode": 1
+     }
+    },
+    {
+     "ID": "GeomHair",
+     "Name": "Grass (Patches) Fur",
+     "Attributes": {
+      "distribution": 1,
+      "perArea": 1.0,
+      "length_base": 30.0,
+      "thickness_base": 0.4,
+      "gravity_base": -3.0,
+      "gravity_vector": [
+       0.0,
+       0.0,
+       1.0
+      ],
+      "bend": 0.5,
+      "taper": 0.9,
+      "dir_var": 0.4,
+      "length_var": 0.67,
+      "thickness_var": 0.2,
+      "gravity_var": 0.3,
+      "curl_radius_var": 0.2,
+      "hair_knots": 5,
+      "flat_normals": 1,
+      "map_channel": -1,
+      "length_tex": "Grass (Patches) length_tex",
+      "initial_direction_tex": "Grass (Patches) Tri-Planar_Direction",
+      "density_tex": "Grass (Patches) density_tex",
+      "bend_direction_tex": "Grass (Patches) Tri-Planar_Direction"
+     }
+    },
+    {
+     "ID": "TexCombineFloat",
+     "Name": "Grass (Patches) length_tex",
+     "Attributes": {
+      "texture": "Grass (Patches) Tri-Planar_Length"
+     }
+    },
+    {
+     "ID": "UVWGenChannel",
+     "Name": "Grass (Patches) UVW 2",
+     "Attributes": {
+      "uvw_channel": -1,
+      "wrap_mode": 1
+     }
+    },
+    {
+     "ID": "TexBitmap",
+     "Name": "Grass (Patches) Bitmap_Density",
+     "Attributes": {
+      "color_offset": [
+       0.171,
+       0.171,
+       0.171,
+       1.0
+      ],
+      "uvwgen": "Grass (Patches) UVW 3",
+      "bitmap": "Grass (Patches) Bitmap 2"
+     }
+    },
+    {
+     "ID": "MtlSingleBRDF",
+     "Name": "Grass (Patches)",
+     "Attributes": {
+      "allow_negative_colors": 1,
+      "brdf": "Grass (Patches) Base"
+     }
+    },
+    {
+     "ID": "BitmapBuffer",
+     "Name": "Grass (Patches) Bitmap 3",
+     "Attributes": {
+      "transfer_function": 2,
+      "filter_type": 5,
+      "file": "maps/patches_01_bump.jpg"
+     }
+    },
+    {
+     "ID": "TexCombineFloat",
+     "Name": "Grass (Patches) density_tex",
+     "Attributes": {
+      "texture": "Grass (Patches) Tri-Planar_Density"
+     }
+    },
+    {
+     "ID": "TexBitmap",
+     "Name": "Grass (Patches) Bitmap 4",
+     "Attributes": {
+      "color_offset": [
+       0.0,
+       0.0,
+       0.0,
+       1.0
+      ],
+      "uvwgen": "Grass (Patches) UVW 2",
+      "bitmap": "Grass (Patches) Bitmap 5"
+     }
+    },
+    {
+     "ID": "TexCombineColor",
+     "Name": "Grass (Patches) diffuse_color",
+     "Attributes": {
+      "color": [
+       0.0134213,
+       0.234,
+       0.0115043,
+       1.0
+      ],
+      "texture_multiplier": 0.8,
+      "texture": "Grass (Patches) Strand Sampler"
+     }
+    },
+    {
+     "ID": "UVWGenChannel",
+     "Name": "Grass (Patches) UVW 3",
+     "Attributes": {
+      "uvw_channel": -1,
+      "wrap_mode": 1
+     }
+    },
+    {
+     "ID": "TexTriPlanar",
+     "Name": "Grass (Patches) Tri-Planar_Length",
+     "Attributes": {
+      "size": 500.0,
+      "blend": 0.1,
+      "random_mode": 1,
+      "texture_x": "Grass (Patches) Bitmap_Length"
+     }
+    },
+    {
+     "ID": "BitmapBuffer",
+     "Name": "Grass (Patches) Bitmap 5",
+     "Attributes": {
+      "transfer_function": 2,
+      "filter_type": 5,
+      "file": "maps/Grass_Color_01.jpg"
+     }
+    },
+    {
+     "ID": "TexMaxHairInfo",
+     "Name": "Grass (Patches) Strand Sampler",
+     "Attributes": {
+      "bias": 0.9,
+      "color_a": [
+       0.09633338,
+       0.08278067,
+       0.02774727,
+       1.0
+      ],
+      "color_b": "Grass (Patches) Color Correction"
+     }
+    },
+    {
+     "ID": "TexAColorOp",
+     "Name": "Grass (Patches) Base Diffuse",
+     "Attributes": {
+      "color_a": "Grass (Patches) diffuse_color",
+      "mult_a": 1.8,
+      "color_b": [
+       0.16917408,
+       0.44694288000000004,
+       0.064086192,
+       1.0
+      ],
+      "mult_b": 1.0
+     }
+    },
+    {
+     "ID": "BRDFHair4",
+     "Name": "Grass (Patches) Base",
+     "Attributes": {
+      "melanin": 0.0,
+      "glint_strength": 0.0,
+      "glint_variation": 0.0,
+      "glitter_strength": 0.0,
+      "primary_glossiness_boost": 0.0,
+      "diffuse_amount": 0.5,
+      "glossiness": 0.7,
+      "softness": 0.2,
+      "primary_tint": [
+       1.0,
+       1.0,
+       0.72096966,
+       1.0
+      ],
+      "transmission_tint": [
+       0.06766963200000002,
+       0.17877715200000005,
+       0.0256344768,
+       1.0
+      ],
+      "diffuse_color": "Grass (Patches) Base Diffuse::sum",
+      "secondary_tint": [
+       0.5108400000000001,
+       0.5108400000000001,
+       0.5108400000000001,
+       1.0
+      ]
+     }
+    },
+    {
+     "ID": "UVWGenChannel",
+     "Name": "Grass (Patches) UVW 4",
+     "Attributes": {
+      "uvw_channel": -1,
+      "wrap_mode": 1
+     }
+    },
+    {
+     "ID": "TexTriPlanar",
+     "Name": "Grass (Patches) Tri-Planar_Direction",
+     "Attributes": {
+      "size": 500.0,
+      "blend": 0.1,
+      "random_mode": 1,
+      "texture_x": "Grass (Patches) Bitmap_Direction"
+     }
+    },
+    {
+     "ID": "TexBitmap",
+     "Name": "Grass (Patches) Bitmap_Length",
+     "Attributes": {
+      "color_offset": [
+       0.0,
+       0.0,
+       0.0,
+       1.0
+      ],
+      "uvwgen": "Grass (Patches) UVW 4",
+      "bitmap": "Grass (Patches) Bitmap 3"
+     }
+    }
+   ]
+  },
+  {
+   "id": "TALL",
+   "label": "Grass (Tall)",
+   "tooltip": "Tall meadow grass, up to 40 cm blades",
+   "fur": "Grass (Tall) Fur",
+   "material": "Grass (Tall)",
+   "plugins": [
+    {
+     "ID": "TexMaxHairInfo",
+     "Name": "Grass (Tall) Strand Sampler",
+     "Attributes": {
+      "bias": 0.9,
+      "color_a": [
+       0.19915,
+       0.179191,
+       0.0901332,
+       1.0
+      ],
+      "color_b": "Grass (Tall) Color Correction"
+     }
+    },
+    {
+     "ID": "TexCombineFloat",
+     "Name": "Grass (Tall) length_tex",
+     "Attributes": {
+      "texture": "Grass (Tall) Tri-Planar_Length"
+     }
+    },
+    {
+     "ID": "TexTriPlanar",
+     "Name": "Grass (Tall) Tri-Planar_Direction",
+     "Attributes": {
+      "size": 600.0,
+      "blend": 0.1,
+      "random_mode": 1,
+      "texture_x": "Grass (Tall) Bitmap_Direction"
+     }
+    },
+    {
+     "ID": "TexBitmap",
+     "Name": "Grass (Tall) Bitmap_Density",
+     "Attributes": {
+      "color_offset": [
+       0.0,
+       0.0,
+       0.0,
+       1.0
+      ],
+      "uvwgen": "Grass (Tall) UVW 4",
+      "bitmap": "Grass (Tall) Bitmap 5"
+     }
+    },
+    {
+     "ID": "UVWGenChannel",
+     "Name": "Grass (Tall) UVW",
+     "Attributes": {
+      "uvw_channel": -1,
+      "wrap_mode": 1
+     }
+    },
+    {
+     "ID": "TexTriPlanar",
+     "Name": "Grass (Tall) Tri-Planar_Length",
+     "Attributes": {
+      "size": 600.0,
+      "blend": 0.1,
+      "random_mode": 1,
+      "texture_x": "Grass (Tall) Bitmap 3"
+     }
+    },
+    {
+     "ID": "MtlSingleBRDF",
+     "Name": "Grass (Tall)",
+     "Attributes": {
+      "allow_negative_colors": 1,
+      "brdf": "Grass (Tall) Base"
+     }
+    },
+    {
+     "ID": "TexBitmap",
+     "Name": "Grass (Tall) Bitmap_Direction",
+     "Attributes": {
+      "color_offset": [
+       0.0,
+       0.0,
+       0.0,
+       1.0
+      ],
+      "uvwgen": "Grass (Tall) UVW 3",
+      "bitmap": "Grass (Tall) Bitmap"
+     }
+    },
+    {
+     "ID": "BitmapBuffer",
+     "Name": "Grass (Tall) Bitmap",
+     "Attributes": {
+      "transfer_function": 0,
+      "filter_type": 5,
+      "file": "maps/noise_05_nm.jpg"
+     }
+    },
+    {
+     "ID": "TexAColorOp",
+     "Name": "Grass (Tall) Base Diffuse",
+     "Attributes": {
+      "color_a": "Grass (Tall) Strand Sampler",
+      "mult_a": 1.8,
+      "color_b": [
+       0.06766963200000002,
+       0.17877715200000005,
+       0.0256344768,
+       1.0
+      ],
+      "mult_b": 1.0
+     }
+    },
+    {
+     "ID": "BRDFHair4",
+     "Name": "Grass (Tall) Base",
+     "Attributes": {
+      "melanin": 0.0,
+      "glint_strength": 0.0,
+      "glint_variation": 0.0,
+      "glitter_strength": 0.0,
+      "primary_glossiness_boost": 0.0,
+      "diffuse_amount": 0.5,
+      "glossiness": 0.7,
+      "softness": 0.2,
+      "primary_tint": [
+       0.7612833600000002,
+       1.0,
+       0.288387864,
+       1.0
+      ],
+      "transmission_tint": [
+       0.06766963200000002,
+       0.17877715200000005,
+       0.0256344768,
+       1.0
+      ],
+      "diffuse_color": "Grass (Tall) Base Diffuse::sum",
+      "secondary_tint": [
+       0.8514000000000002,
+       0.8514000000000002,
+       0.8514000000000002,
+       1.0
+      ]
+     }
+    },
+    {
+     "ID": "BitmapBuffer",
+     "Name": "Grass (Tall) Bitmap 2",
+     "Attributes": {
+      "transfer_function": 0,
+      "filter_type": 5,
+      "file": "maps/noise_02_bump.jpg"
+     }
+    },
+    {
+     "ID": "ColorCorrection",
+     "Name": "Grass (Tall) Color Correction",
+     "Attributes": {
+      "texture_map": "Grass (Tall) Bitmap 6",
+      "saturation": 0.3,
+      "brightness": -0.06
+     }
+    },
+    {
+     "ID": "UVWGenChannel",
+     "Name": "Grass (Tall) UVW 2",
+     "Attributes": {
+      "uvw_channel": -1,
+      "wrap_mode": 1
+     }
+    },
+    {
+     "ID": "TexTriPlanar",
+     "Name": "Grass (Tall) Tri-Planar_Density",
+     "Attributes": {
+      "size": 400.0,
+      "blend": 0.1,
+      "random_mode": 1,
+      "texture_x": "Grass (Tall) Bitmap_Density"
+     }
+    },
+    {
+     "ID": "UVWGenChannel",
+     "Name": "Grass (Tall) UVW 3",
+     "Attributes": {
+      "uvw_channel": -1,
+      "wrap_mode": 1
+     }
+    },
+    {
+     "ID": "TexBitmap",
+     "Name": "Grass (Tall) Bitmap 3",
+     "Attributes": {
+      "color_offset": [
+       0.155,
+       0.155,
+       0.155,
+       1.0
+      ],
+      "uvwgen": "Grass (Tall) UVW 2",
+      "bitmap": "Grass (Tall) Bitmap 2"
+     }
+    },
+    {
+     "ID": "TexCombineFloat",
+     "Name": "Grass (Tall) density_tex",
+     "Attributes": {
+      "texture": "Grass (Tall) Tri-Planar_Density"
+     }
+    },
+    {
+     "ID": "GeomHair",
+     "Name": "Grass (Tall) Fur",
+     "Attributes": {
+      "distribution": 1,
+      "perArea": 1.0,
+      "length_base": 40.0,
+      "thickness_base": 0.5,
+      "gravity_base": -3.0,
+      "gravity_vector": [
+       0.0,
+       0.0,
+       1.0
+      ],
+      "bend": 0.5,
+      "taper": 0.95,
+      "dir_var": 0.2,
+      "length_var": 0.67,
+      "thickness_var": 0.2,
+      "gravity_var": 0.3,
+      "curl_radius_var": 0.2,
+      "hair_knots": 10,
+      "flat_normals": 1,
+      "map_channel": -1,
+      "length_tex": "Grass (Tall) length_tex",
+      "initial_direction_tex": "Grass (Tall) Tri-Planar_Direction",
+      "density_tex": "Grass (Tall) density_tex",
+      "bend_direction_tex": "Grass (Tall) Tri-Planar_Direction"
+     }
+    },
+    {
+     "ID": "UVWGenChannel",
+     "Name": "Grass (Tall) UVW 4",
+     "Attributes": {
+      "uvw_channel": -1,
+      "wrap_mode": 1
+     }
+    },
+    {
+     "ID": "BitmapBuffer",
+     "Name": "Grass (Tall) Bitmap 4",
+     "Attributes": {
+      "transfer_function": 2,
+      "filter_type": 5,
+      "file": "maps/Grass_Color_02.jpg"
+     }
+    },
+    {
+     "ID": "BitmapBuffer",
+     "Name": "Grass (Tall) Bitmap 5",
+     "Attributes": {
+      "transfer_function": 0,
+      "filter_type": 5,
+      "file": "maps/noise_05_bump.jpg"
+     }
+    },
+    {
+     "ID": "TexBitmap",
+     "Name": "Grass (Tall) Bitmap 6",
+     "Attributes": {
+      "color_offset": [
+       0.0,
+       0.0,
+       0.0,
+       1.0
+      ],
+      "uvwgen": "Grass (Tall) UVW",
+      "bitmap": "Grass (Tall) Bitmap 4"
+     }
+    }
+   ]
+  },
+  {
+   "id": "DRY",
+   "label": "Grass (Dry)",
+   "tooltip": "Dry, yellowed grass with 10 cm blades",
+   "fur": "Grass (Dry) Fur",
+   "material": "Grass (Dry)",
+   "plugins": [
+    {
+     "ID": "BitmapBuffer",
+     "Name": "Grass (Dry) Bitmap",
+     "Attributes": {
+      "transfer_function": 0,
+      "filter_type": 5,
+      "file": "maps/noise_05_bump.jpg"
+     }
+    },
+    {
+     "ID": "TexBitmap",
+     "Name": "Grass (Dry) Bitmap_Direction",
+     "Attributes": {
+      "color_offset": [
+       0.0,
+       0.0,
+       0.0,
+       1.0
+      ],
+      "uvwgen": "Grass (Dry) UVW 2",
+      "bitmap": "Grass (Dry) Bitmap 4"
+     }
+    },
+    {
+     "ID": "UVWGenChannel",
+     "Name": "Grass (Dry) UVW",
+     "Attributes": {
+      "uvw_channel": -1,
+      "wrap_mode": 1
+     }
+    },
+    {
+     "ID": "TexBitmap",
+     "Name": "Grass (Dry) Bitmap 2",
+     "Attributes": {
+      "color_offset": [
+       0.0,
+       0.0,
+       0.0,
+       1.0
+      ],
+      "uvwgen": "Grass (Dry) UVW 3",
+      "bitmap": "Grass (Dry) Bitmap 3"
+     }
+    },
+    {
+     "ID": "BitmapBuffer",
+     "Name": "Grass (Dry) Bitmap 3",
+     "Attributes": {
+      "transfer_function": 2,
+      "filter_type": 5,
+      "file": "maps/Grass_Color_06.jpg"
+     }
+    },
+    {
+     "ID": "TexTriPlanar",
+     "Name": "Grass (Dry) Tri-Planar_Density",
+     "Attributes": {
+      "size": 400.0,
+      "blend": 0.1,
+      "random_mode": 1,
+      "texture_x": "Grass (Dry) Bitmap_Density"
+     }
+    },
+    {
+     "ID": "TexTriPlanar",
+     "Name": "Grass (Dry) Tri-Planar_Direction",
+     "Attributes": {
+      "size": 600.0,
+      "blend": 0.1,
+      "random_mode": 1,
+      "texture_x": "Grass (Dry) Bitmap_Direction"
+     }
+    },
+    {
+     "ID": "UVWGenChannel",
+     "Name": "Grass (Dry) UVW 2",
+     "Attributes": {
+      "uvw_channel": -1,
+      "wrap_mode": 1
+     }
+    },
+    {
+     "ID": "TexCombineFloat",
+     "Name": "Grass (Dry) density_tex",
+     "Attributes": {
+      "texture": "Grass (Dry) Tri-Planar_Density"
+     }
+    },
+    {
+     "ID": "TexMaxHairInfo",
+     "Name": "Grass (Dry) Strand Sampler",
+     "Attributes": {
+      "bias": 0.9,
+      "color_a": [
+       0.139,
+       0.12301,
+       0.0561767,
+       1.0
+      ],
+      "color_b": "Grass (Dry) Color Correction"
+     }
+    },
+    {
+     "ID": "GeomHair",
+     "Name": "Grass (Dry) Fur",
+     "Attributes": {
+      "distribution": 1,
+      "perArea": 1.0,
+      "length_base": 10.0,
+      "thickness_base": 0.3,
+      "gravity_base": -3.0,
+      "gravity_vector": [
+       0.0,
+       0.0,
+       1.0
+      ],
+      "bend": 0.6,
+      "taper": 0.9,
+      "dir_var": 0.2,
+      "length_var": 0.67,
+      "thickness_var": 0.2,
+      "gravity_var": 0.3,
+      "curl_radius_var": 0.2,
+      "hair_knots": 5,
+      "flat_normals": 1,
+      "map_channel": -1,
+      "initial_direction_tex": "Grass (Dry) Tri-Planar_Direction",
+      "density_tex": "Grass (Dry) density_tex",
+      "bend_direction_tex": "Grass (Dry) Tri-Planar_Direction"
+     }
+    },
+    {
+     "ID": "MtlSingleBRDF",
+     "Name": "Grass (Dry)",
+     "Attributes": {
+      "allow_negative_colors": 1,
+      "brdf": "Grass (Dry) Base"
+     }
+    },
+    {
+     "ID": "ColorCorrection",
+     "Name": "Grass (Dry) Color Correction",
+     "Attributes": {
+      "texture_map": "Grass (Dry) Bitmap 2"
+     }
+    },
+    {
+     "ID": "BitmapBuffer",
+     "Name": "Grass (Dry) Bitmap 4",
+     "Attributes": {
+      "transfer_function": 0,
+      "filter_type": 5,
+      "file": "maps/noise_02_nm.jpg"
+     }
+    },
+    {
+     "ID": "TexBitmap",
+     "Name": "Grass (Dry) Bitmap_Density",
+     "Attributes": {
+      "color_offset": [
+       0.0,
+       0.0,
+       0.0,
+       1.0
+      ],
+      "uvwgen": "Grass (Dry) UVW",
+      "bitmap": "Grass (Dry) Bitmap"
+     }
+    },
+    {
+     "ID": "TexAColorOp",
+     "Name": "Grass (Dry) Base Diffuse",
+     "Attributes": {
+      "color_a": "Grass (Dry) Strand Sampler",
+      "mult_a": 1.8,
+      "color_b": [
+       0.17881171200000004,
+       0.17075462400000005,
+       0.025536326400000003,
+       1.0
+      ],
+      "mult_b": 1.0
+     }
+    },
+    {
+     "ID": "BRDFHair4",
+     "Name": "Grass (Dry) Base",
+     "Attributes": {
+      "melanin": 0.0,
+      "glint_strength": 0.0,
+      "glint_variation": 0.0,
+      "glitter_strength": 0.0,
+      "primary_glossiness_boost": 0.0,
+      "diffuse_amount": 0.5,
+      "glossiness": 0.7,
+      "softness": 0.2,
+      "primary_tint": [
+       1.0,
+       1.0,
+       0.28728367200000005,
+       1.0
+      ],
+      "transmission_tint": [
+       0.06766963200000002,
+       0.17877715200000005,
+       0.0256344768,
+       1.0
+      ],
+      "diffuse_color": "Grass (Dry) Base Diffuse::sum",
+      "secondary_tint": [
+       0.8514000000000002,
+       0.8514000000000002,
+       0.8514000000000002,
+       1.0
+      ]
+     }
+    },
+    {
+     "ID": "UVWGenChannel",
+     "Name": "Grass (Dry) UVW 3",
+     "Attributes": {
+      "uvw_channel": -1,
+      "wrap_mode": 1
+     }
+    }
+   ]
+  },
+  {
+   "id": "SHORT",
+   "label": "Grass (Short)",
+   "tooltip": "Short, dense lawn with 4 cm blades",
+   "fur": "Grass (Short) Fur",
+   "material": "Grass (Short)",
+   "plugins": [
+    {
+     "ID": "TexTriPlanar",
+     "Name": "Grass (Short) Tri-Planar_Density",
+     "Attributes": {
+      "size": 400.0,
+      "blend": 0.1,
+      "random_mode": 1,
+      "texture_x": "Grass (Short) Bitmap_Density"
+     }
+    },
+    {
+     "ID": "UVWGenChannel",
+     "Name": "Grass (Short) UVW",
+     "Attributes": {
+      "uvw_channel": -1,
+      "wrap_mode": 1
+     }
+    },
+    {
+     "ID": "TexBitmap",
+     "Name": "Grass (Short) Bitmap",
+     "Attributes": {
+      "color_offset": [
+       0.0,
+       0.0,
+       0.0,
+       1.0
+      ],
+      "uvwgen": "Grass (Short) UVW 2",
+      "bitmap": "Grass (Short) Bitmap 4"
+     }
+    },
+    {
+     "ID": "BitmapBuffer",
+     "Name": "Grass (Short) Bitmap 2",
+     "Attributes": {
+      "transfer_function": 0,
+      "filter_type": 5,
+      "file": "maps/noise_05_bump.jpg"
+     }
+    },
+    {
+     "ID": "TexBitmap",
+     "Name": "Grass (Short) Bitmap_Direction",
+     "Attributes": {
+      "color_offset": [
+       0.0,
+       0.0,
+       0.0,
+       1.0
+      ],
+      "uvwgen": "Grass (Short) UVW",
+      "bitmap": "Grass (Short) Bitmap 3"
+     }
+    },
+    {
+     "ID": "ColorCorrection",
+     "Name": "Grass (Short) Color Correction",
+     "Attributes": {
+      "texture_map": "Grass (Short) Bitmap",
+      "saturation": 0.15,
+      "brightness": -0.08
+     }
+    },
+    {
+     "ID": "TexAColorOp",
+     "Name": "Grass (Short) Base Diffuse",
+     "Attributes": {
+      "color_a": "Grass (Short) Strand Sampler",
+      "mult_a": 1.8,
+      "color_b": [
+       0.06766963200000002,
+       0.17877715200000005,
+       0.0256344768,
+       1.0
+      ],
+      "mult_b": 1.0
+     }
+    },
+    {
+     "ID": "BRDFHair4",
+     "Name": "Grass (Short) Base",
+     "Attributes": {
+      "melanin": 0.0,
+      "glint_strength": 0.0,
+      "glint_variation": 0.0,
+      "glitter_strength": 0.0,
+      "primary_glossiness_boost": 0.0,
+      "diffuse_amount": 0.5,
+      "glossiness": 0.7,
+      "softness": 0.2,
+      "primary_tint": [
+       0.7612833600000002,
+       1.0,
+       0.288387864,
+       1.0
+      ],
+      "transmission_tint": [
+       0.06766963200000002,
+       0.17877715200000005,
+       0.0256344768,
+       1.0
+      ],
+      "diffuse_color": "Grass (Short) Base Diffuse::sum",
+      "secondary_tint": [
+       0.5108400000000001,
+       0.5108400000000001,
+       0.5108400000000001,
+       1.0
+      ]
+     }
+    },
+    {
+     "ID": "GeomHair",
+     "Name": "Grass (Short) Fur",
+     "Attributes": {
+      "distribution": 1,
+      "perArea": 2.0,
+      "length_base": 4.0,
+      "thickness_base": 0.3,
+      "gravity_base": -3.0,
+      "gravity_vector": [
+       0.0,
+       0.0,
+       1.0
+      ],
+      "bend": 0.5,
+      "taper": 0.5,
+      "dir_var": 0.6,
+      "length_var": 0.67,
+      "thickness_var": 0.2,
+      "gravity_var": 0.3,
+      "curl_radius_var": 0.2,
+      "hair_knots": 4,
+      "flat_normals": 1,
+      "map_channel": -1,
+      "initial_direction_tex": "Grass (Short) Tri-Planar_Direction",
+      "density_tex": "Grass (Short) density_tex",
+      "bend_direction_tex": "Grass (Short) Tri-Planar_Direction"
+     }
+    },
+    {
+     "ID": "MtlSingleBRDF",
+     "Name": "Grass (Short)",
+     "Attributes": {
+      "allow_negative_colors": 1,
+      "brdf": "Grass (Short) Base"
+     }
+    },
+    {
+     "ID": "TexCombineFloat",
+     "Name": "Grass (Short) density_tex",
+     "Attributes": {
+      "texture": "Grass (Short) Tri-Planar_Density"
+     }
+    },
+    {
+     "ID": "UVWGenChannel",
+     "Name": "Grass (Short) UVW 2",
+     "Attributes": {
+      "uvw_channel": -1,
+      "wrap_mode": 1
+     }
+    },
+    {
+     "ID": "BitmapBuffer",
+     "Name": "Grass (Short) Bitmap 3",
+     "Attributes": {
+      "transfer_function": 0,
+      "filter_type": 5,
+      "file": "maps/noise_01_nm.jpg"
+     }
+    },
+    {
+     "ID": "TexTriPlanar",
+     "Name": "Grass (Short) Tri-Planar_Direction",
+     "Attributes": {
+      "size": 800.0,
+      "blend": 0.1,
+      "random_mode": 1,
+      "texture_x": "Grass (Short) Bitmap_Direction"
+     }
+    },
+    {
+     "ID": "BitmapBuffer",
+     "Name": "Grass (Short) Bitmap 4",
+     "Attributes": {
+      "transfer_function": 2,
+      "filter_type": 5,
+      "file": "maps/Grass_Color_03.jpg"
+     }
+    },
+    {
+     "ID": "TexMaxHairInfo",
+     "Name": "Grass (Short) Strand Sampler",
+     "Attributes": {
+      "color_a": [
+       0.0454912,
+       0.166227,
+       0.00393577,
+       1.0
+      ],
+      "color_b": "Grass (Short) Color Correction"
+     }
+    },
+    {
+     "ID": "TexBitmap",
+     "Name": "Grass (Short) Bitmap_Density",
+     "Attributes": {
+      "color_offset": [
+       0.0,
+       0.0,
+       0.0,
+       1.0
+      ],
+      "uvwgen": "Grass (Short) UVW 3",
+      "bitmap": "Grass (Short) Bitmap 2"
+     }
+    },
+    {
+     "ID": "UVWGenChannel",
+     "Name": "Grass (Short) UVW 3",
+     "Attributes": {
+      "uvw_channel": -1,
+      "wrap_mode": 1
+     }
+    }
+   ]
+  }
+ ]
+}

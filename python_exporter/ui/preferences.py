@@ -601,7 +601,22 @@ class VRayExporterPreferences(bpy.types.AddonPreferences):
         ),
         default='BREADCRUMB'
     )
-    
+
+    output_overwrite_warn: bpy.props.BoolProperty(
+        name = "Always ask to overwrite files",
+        description = "Ask for confirmation before a render or bake job overwrites existing output files",
+        default = True,
+        # Also set from the confirmation dialogs, so mark the preferences dirty for auto save
+        update = lambda self, context: blender_utils.markPreferencesDirty(context)
+    )
+
+    fur_preset_warn: bpy.props.BoolProperty(
+        name = "Ask before applying fur presets",
+        description = "Ask for confirmation before a fur preset replaces the fur settings, textures and material",
+        default = True,
+        update = lambda self, context: blender_utils.markPreferencesDirty(context)
+    )
+
     def _updateCheckForUpdates(self, context):
         from vray_blender.utils.update_checker import onUpdateSettingsChanged
         onUpdateSettingsChanged(self.auto_check_for_updates)
@@ -851,6 +866,7 @@ class VRayExporterPreferences(bpy.types.AddonPreferences):
             subLayout.prop(self, 'auto_check_for_updates')
             subLayout.prop(self, 'mtl_use_roughness')
             subLayout.prop(self, 'shading_tree_style')
+            subLayout.prop(self, 'output_overwrite_warn')
 
     def _drawNodeThumbnailsPanel(self, layout):
         from vray_blender import features

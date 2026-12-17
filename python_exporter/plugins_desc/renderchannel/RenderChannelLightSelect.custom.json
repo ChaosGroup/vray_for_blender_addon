@@ -111,6 +111,7 @@
                     {
                         "name": "light_path_expression",
                         "label": "Expression",
+                        "custom_draw": "plugins.channel.render_channel_common.nodeDrawLightPathExpression",
                         "visible": { "cond": "::light_select_mode=9" }
                     },
                     {

@@ -2,7 +2,6 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-from vray_blender.exporting.tools import GEOMETRY_OBJECT_TYPES
 from vray_blender.lib.defs import ExporterContext, PluginDesc
 from vray_blender.lib import  export_utils, plugin_utils
 

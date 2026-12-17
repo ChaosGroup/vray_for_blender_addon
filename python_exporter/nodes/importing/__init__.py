@@ -24,4 +24,4 @@ from vray_blender.nodes.importing.engine import (
     pluginAttrsToPropGroup,
     scaleDistanceValue,
 )
-from vray_blender.nodes.importing.cycles_convert import convertMaterial, convertLight, convertWorld
+from vray_blender.nodes.importing.cycles_convert import convertMaterial, convertLight, convertWorld, convertObjectVisibility

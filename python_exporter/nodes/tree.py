@@ -7,7 +7,7 @@ import bpy
 
 from vray_blender.lib.mixin import VRayEntity
 from vray_blender.lib import blender_utils
-from vray_blender.ui import classes
+from vray_blender.lib.engine_utils import pollEngine
 from vray_blender.plugins import VRayNodeTreeSettings
 
 
@@ -118,7 +118,7 @@ class VRayNodeTreeEditor(bpy.types.NodeTree):
     @classmethod
     def poll(cls, context):
         # Return True to show the editor entry in the editor types list
-        return context.scene.render.engine in classes.VRayEngines
+        return pollEngine(context)
 
     @classmethod
     def get_from_context(cls, context):

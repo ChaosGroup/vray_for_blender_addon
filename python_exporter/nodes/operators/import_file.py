@@ -7,6 +7,7 @@ import os
 from pathlib import Path, PurePath
 
 import bpy
+import mathutils
 
 from vray_blender.nodes import importing as NodesImport, tools as NodesTools
 from vray_blender.nodes.utils import getOutputNode, getLightOutputNode
@@ -14,11 +15,14 @@ from vray_blender.nodes.tree_defaults import addMaterialNodeTree, addDecalNodeTr
 from vray_blender.vray_tools.vrmat_parser import parseVrmat
 from vray_blender import debug
 from vray_blender.vray_tools import vray_proxy
-from vray_blender.lib import blender_utils, path_utils
+from vray_blender.lib import attribute_utils, blender_utils, path_utils
 from vray_blender.lib.lib_utils import (cleanImportedPluginName, getCosmosAssetName,
                                         sanitizeDatablockName, LightTypeToPlugin)
 from vray_blender.lib.path_utils import tryGetRelativePath
 from vray_blender.plugins.geometry.VRayDecal import createDecalObject, generateDecalPreviewMesh
+from vray_blender.plugins.geometry.GeomEnmesh import ENMESH_UNMAPPED_ATTRS, createEnmeshObject, \
+                                                     generateEnmeshPreviewMesh, getEnmeshGizmoBasis, \
+                                                     getWorldBoundingBox, setRotationStepsFromVRay
 # Only the Cosmos importers below report through this; the shared import paths must not.
 from vray_blender.utils import cosmos_notify
 from vray_blender.bin.VRayBlenderLib import CosmosAssetSettings
@@ -81,6 +85,10 @@ def _assignMaterialsToSlots(multiMtlDesc, obj, mtlNameOverrides:dict[str, str]):
     assert 'mtls_list' in multiMtlDesc['Attributes']
 
     mtlsList = multiMtlDesc['Attributes']['mtls_list']
+    if 'ids_list' not in multiMtlDesc['Attributes']:
+        # A proxy's MtlMulti may pick its materials by shader set name instead of by ID.
+        _assignShaderSetMaterials(multiMtlDesc, obj, mtlNameOverrides)
+        return
     idsList = multiMtlDesc['Attributes']['ids_list']
 
     # ids_list=[1, 5, 3] with mtls_list=[mtl1, mtl5, mtl3] means mtl1 on slot 1, mtl5 on slot 5
@@ -89,12 +97,13 @@ def _assignMaterialsToSlots(multiMtlDesc, obj, mtlNameOverrides:dict[str, str]):
 
     # A .vrscene reference may carry an output socket ('name::output'), which is not part of the
     # plugin name the override map is keyed on.
-    mtlsWithIds = []
+    mtlsById = {}
     for mtlId, ref in zip(idsList, mtlsList):
         pluginName = _refName(ref)
-        mtlsWithIds.append((int(mtlId), mtlNameOverrides.get(pluginName, pluginName)))
+        # V-Ray renders an ID listed twice with the first of its materials.
+        mtlsById.setdefault(int(mtlId), mtlNameOverrides.get(pluginName, pluginName))
 
-    mtlsWithIds.sort(key=lambda e: e[0])
+    mtlsWithIds = sorted(mtlsById.items())
 
     slotCounter = 0
     for mtlId, mtl in mtlsWithIds:
@@ -112,6 +121,24 @@ def _assignMaterialsToSlots(multiMtlDesc, obj, mtlNameOverrides:dict[str, str]):
         slotCounter += 1
 
     _captureImportedProxySlots(obj)
+
+
+def _assignShaderSetMaterials(multiMtlDesc, obj, mtlNameOverrides: dict[str, str]):
+    """ Set the materials of a MtlMulti that picks them by shader set name as the material
+        overrides of the shader set rows of proxy 'obj'. """
+    from vray_blender.exporting.tools import isObjectVrayProxy
+
+    if not isObjectVrayProxy(obj):
+        return
+
+    attrs = multiMtlDesc['Attributes']
+    rows = {i.fullPath: i for i in obj.data.vray.GeomMeshFile.object_hierarchy.items if i.isShaderSet}
+
+    for shaderSet, ref in zip(attrs.get('shader_sets_list') or [], attrs['mtls_list']):
+        pluginName = _refName(ref)
+        mtl = bpy.data.materials.get(mtlNameOverrides.get(pluginName, pluginName))
+        if (mtl is not None) and (row := rows.pop(shaderSet, None)):
+            row.material = mtl
 
 
 def _captureImportedProxySlots(obj: bpy.types.Object):
@@ -518,8 +545,6 @@ def _importProxyChildLight(context: bpy.types.Context, parentObj, lightDict: lis
         Shared by the asset's light sources and its Luminaire. Returns the light object and its
         light node.
     """
-    from vray_blender.lib import attribute_utils
-
     plgAttrs = pluginDesc['Attributes']
 
     lightData = NodesImport.createLightFromPluginDesc(pluginType, plgAttrs, lightName)
@@ -755,8 +780,86 @@ def importDecal(settings) -> bool:
     return True
 
 
+# The GeomEnmesh attributes a Cosmos Enmesh asset does not bring in, as in V-Ray for Maya and
+# Cinema 4D. The UV attributes are 3ds Max's, whose map channel 1 is the first UV map - which the
+# defaults here already take.
+_COSMOS_ENMESH_SKIPPED_ATTRS = ENMESH_UNMAPPED_ATTRS | {'map_channel', 'map_channel_name', 'flip_u', 'flip_v',
+                                                        'flip_axis'}
+
+
+def importCosmosEnmesh(cosmosAssetContext: CosmosAssetSettings, enmeshDesc: dict,
+                       sourceObj: bpy.types.Object | None, scaleUnit=1.0):
+    """ Import a Chaos Cosmos Enmesh asset: its geometry as the V-Ray Proxy tile of a V-Ray Enmesh,
+        which tiles it over 'sourceObj' with the settings of 'enmeshDesc' - the GeomEnmesh plugin of
+        the asset's extras file.
+
+    Returns:
+        tuple[object, str]: The enmesh object (or None on failure) and an error message (empty string on success).
+    """
+    tile, err = importCosmosCompositeAsset(cosmosAssetContext, scaleUnit, previewType='Full')
+    if err:
+        return None, err
+
+    enmeshObj = None
+    try:
+        # Only a building block. It stays in the viewport, as its place in the crop box is what lays
+        # the tiles out.
+        tile.hide_render = True
+
+        assetName = getCosmosAssetName(cosmosAssetContext)
+        enmeshObj = createEnmeshObject(bpy.context, f"{assetName} Enmesh" if assetName else "VRayEnmesh")
+        propGroup = enmeshObj.data.vray.GeomEnmesh
+
+        attrs = enmeshDesc['Attributes']
+        # scaleDistance converts the crop box from cm, which is right only because Cosmos assets are
+        # in cm - the unit the tile is scaled from as well, see COSMOS_SCALE_UNIT.
+        NodesImport.pluginAttrsToPropGroup(
+            {'ID': 'GeomEnmesh', 'Attributes': {k: v for k, v in attrs.items() if k not in _COSMOS_ENMESH_SKIPPED_ATTRS}},
+            propGroup, scaleDistance=True)
+        setRotationStepsFromVRay(propGroup, attrs.get('random_rotation', 0.0))
+
+        # Keep the proportions the tile was made with, as V-Ray for Cinema 4D does.
+        propGroup.lock_cropbox_aspect_ratio = True
+        propGroup.lock_uv_tiling_aspect_ratio = True
+
+        enmeshObj.matrix_world = _getCosmosEnmeshGizmo(attrs, tile)
+
+        propGroup.ref_objects.addListItem(bpy.context, tile)
+        if sourceObj is not None:
+            propGroup.source_object.boundPropObj = sourceObj
+
+        # V-Ray shades the tiles with the material of the enmesh, the tile giving only the face IDs.
+        # Both export their slots as an MtlMulti indexed by slot, so the IDs pick the same materials.
+        for slot in tile.material_slots:
+            enmeshObj.data.materials.append(slot.material)
+
+        generateEnmeshPreviewMesh(enmeshObj)
+    except Exception:
+        # Not to leave half an asset in the scene, with no undo step to remove it.
+        for obj in (enmeshObj, tile):
+            if obj is not None:
+                mesh = obj.data
+                bpy.data.objects.remove(obj, do_unlink=True)
+                bpy.data.meshes.remove(mesh)
+        raise
+
+    blender_utils.selectObject(enmeshObj)
+    return enmeshObj, ""
+
+
+def _getCosmosEnmeshGizmo(attrs: dict, tile: bpy.types.Object):
+    """ The world matrix of the gizmo of an imported enmesh. Like V-Ray for 3ds Max, where the assets
+        are made, it keeps the asset's gizmo rotation and scale and centers the gizmo on the tile.
+    """
+    # The tile's world matrix and bounding box are only computed by a depsgraph evaluation.
+    bpy.context.view_layer.update()
+    boxMin, boxMax = getWorldBoundingBox([tile])
+
+    return mathutils.Matrix.Translation((boxMin + boxMax) / 2) @ getEnmeshGizmoBasis(attrs)
+
+
 def _importVRayProxy(context, filePath, useRelativePath=False, scaleUnit=1.0, outMetadata: dict = None,
-                     objName: str = ""):
+                     objName: str = "", previewType: str = ""):
     if not os.path.exists(filePath):
         return None, f"File not found: {filePath}"
 
@@ -786,10 +889,15 @@ def _importVRayProxy(context, filePath, useRelativePath=False, scaleUnit=1.0, ou
     # Changing the mesh file path resets the scale to 1, and the new model imports at scale 1.0.
     geomMeshFile['scale'] = scaleUnit / blender_utils.getSceneMetersPerUnit(context)
 
+    if previewType:
+        # Not through the property, whose update callback would load a preview before the file is set
+        geomMeshFile['previewType'] = geomMeshFile.bl_rna.properties['previewType'].enum_items[previewType].value
+
     context.collection.objects.link(ob)
     vrayAsset = ob.vray.VRayAsset
 
-    if err := vray_proxy.loadVRayProxyPreviewMesh(ob.data.vray.GeomMeshFile, proxyFilePath, animFrame=0.0, outMetadata=outMetadata):
+    if err := vray_proxy.loadVRayProxyPreviewMesh(ob.data.vray.GeomMeshFile, proxyFilePath,
+                                                  animFrame=context.scene.frame_current, outMetadata=outMetadata):
         # The object is already linked into the collection; drop it and its mesh.
         bpy.data.objects.remove(ob, do_unlink=True)
         bpy.data.meshes.remove(previewMesh)
@@ -807,7 +915,7 @@ def _importVRayProxy(context, filePath, useRelativePath=False, scaleUnit=1.0, ou
 
 def importProxyFromMeshFile(context: bpy.types.Context, matPath: str, meshPath: str,
                             locationsMap: dict[str, str]=None, useRelPath=False, scaleUnit=1.0, select=True,
-                            cosmosAssetContext: CosmosAssetSettings | None = None):
+                            cosmosAssetContext: CosmosAssetSettings | None = None, previewType: str = ""):
     """ Import a VRayProxy object from a .vrmesh or .abc file.
         This function will create a new scene object and load the preview mesh for it.
 
@@ -821,6 +929,7 @@ def importProxyFromMeshFile(context: bpy.types.Context, matPath: str, meshPath: 
         scaleUnit (float, optional): Scale unit for the model in meters. Defaults to 1.0.
         select (bool, optional): True if the created object should be selected as active object.
         cosmosAssetContext (optional): The cosmos import context containing metadata about the imported asset.
+        previewType (str, optional): The GeomMeshFile preview type to load, the property's default when empty.
 
     Returns:
         tuple[object, str]: A tuple containing the created object (or None on failure) and an error message (empty string on success).
@@ -829,7 +938,7 @@ def importProxyFromMeshFile(context: bpy.types.Context, matPath: str, meshPath: 
 
     metadata = {}
     objProxy, err = _importVRayProxy(context, meshPath, useRelPath, scaleUnit, outMetadata=metadata,
-                                     objName=getCosmosAssetName(cosmosAssetContext))
+                                     objName=getCosmosAssetName(cosmosAssetContext), previewType=previewType)
 
     if err:
         return None, err
@@ -855,12 +964,13 @@ def importProxyFromMeshFile(context: bpy.types.Context, matPath: str, meshPath: 
     return objProxy, ""
 
 
-def importCosmosCompositeAsset(cosmosAssetContext: CosmosAssetSettings, scaleUnit=1.0):
+def importCosmosCompositeAsset(cosmosAssetContext: CosmosAssetSettings, scaleUnit=1.0, previewType: str = ""):
     """ Import a Chaos Cosmos composite asset. It can contain V-Ray Proxy with materials and in some cases Lights.
 
     Args:
         cosmosAssetContext: The cosmos import context containing metadata about the imported asset.
         scaleUnit: (float, optional): Scale unit for the model in meters. Defaults to 1.0.
+        previewType (str, optional): The GeomMeshFile preview type to load, the property's default when empty.
     Returns:
         tuple[object, str]: A tuple containing the created object (or None on failure) and an error message (empty string on success).
     """
@@ -871,7 +981,8 @@ def importCosmosCompositeAsset(cosmosAssetContext: CosmosAssetSettings, scaleUni
                                             cosmosAssetContext.objFile,
                                             locationsMap=cosmosAssetContext.locationsMap,
                                             scaleUnit=scaleUnit,
-                                            cosmosAssetContext=cosmosAssetContext)
+                                            cosmosAssetContext=cosmosAssetContext,
+                                            previewType=previewType)
 
     if err:
         return None, err
@@ -919,8 +1030,6 @@ def importParallaxInterior(cosmosAssetContext: CosmosAssetSettings) -> bool:
             False means the asset is in the scene but unshaded - a problem for the caller
             to report, not a failed import.
     """
-    from vray_blender.lib import attribute_utils
-
     assert cosmosAssetContext is not None
 
     width = attribute_utils.scaleToSceneLengthUnit(cosmosAssetContext.planeWidth, "centimeters")

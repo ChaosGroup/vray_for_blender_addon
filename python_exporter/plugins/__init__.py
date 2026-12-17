@@ -3,31 +3,22 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 
+import importlib
 import json
 import os
-import sys
 from mathutils import Vector
 
 import bpy
 
 from vray_blender import debug
 from vray_blender.lib import class_utils
-from vray_blender.lib import sys_utils
 from vray_blender.lib import attribute_utils, plugin_utils, sys_utils
 from vray_blender.lib.mixin import VRayEntity
-from vray_blender.nodes.utils import selectedObjectTagUpdate
+from vray_blender.lib.plugin_utils import (PLUGIN_MODULES, DEFAULTS_OVERRIDES, getPluginModule, findPluginModule,
+                                           getPluginAttr)
+from vray_blender.nodes.utils import selectedObjectTagUpdate, tagRedrawViewport
 
 
-
-# Holds the structure of the ./plugins folder
-PLUGINS_DIRS = []
-
-# A module contains the data loaded from the JSON plugin description plus all
-# global definitions in the corresponding plugins/*.py file, if there is such
-# This allows to augment the JSONs with additional properties, to override properties
-# or to define custom export functionality. E.g. this is how the _exportCustom()
-# mechanism is implemented
-PLUGIN_MODULES = {}
 
 # This struct holds the PLUGIN_MODULES entries sorted by plugin category
 PLUGINS = {
@@ -43,39 +34,9 @@ PLUGINS = {
     'UVWGEN':          {},
     'SYSTEM':          {},
     'EFFECT':          {},
+    'VOLUME':          {},
     'MISC':            {},
 }
-
-# Overrides to default plugin properties. Loaded from the corresponding json files in ./settings
-DEFAULTS_OVERRIDES = {
-    "VIEWPORT"   : {},
-    "PREVIEW"    : {},
-    "PRODUCTION" : {},
-}
-
-
-def getPluginModule(pluginType: str):
-    """ Return plugin module given the plugin type name. If the plugin does not exist, an exception if thrown """
-    pluginModule = PLUGIN_MODULES.get(pluginType)
-
-    if not pluginModule:
-        errMsg = f'Plugin "{pluginType}" module not found.'
-        debug.printError(errMsg)
-        raise Exception(errMsg)
-
-    return pluginModule
-
-def findPluginModule(pluginType: str):
-    """ Return plugin module given the plugin type name """
-    if pluginModule := PLUGIN_MODULES.get(pluginType):
-        return pluginModule
-
-    return None
-
-
-def getPluginAttr(pluginModule, attrName):
-    """ Return parameter definition or None if not found """
-    return pluginModule.ParametersByAttr.get(attrName)
 
 
 def getInputSocketDesc(pluginModule, attrName):
@@ -126,9 +87,9 @@ def _loadPlugins():
         if dirName.endswith("__pycache__"):
             continue
 
-        if not dirName in sys.path:
-            PLUGINS_DIRS.append(dirName)
-            sys.path.append(dirName)
+        # Import by package path, the same module object every 'vray_blender.plugins...' import gets
+        relPkg = os.path.relpath(dirName, pluginsDir).replace(os.sep, '.')
+        pkgPath = 'vray_blender.plugins' if relPkg == '.' else f'vray_blender.plugins.{relPkg}'
 
         for fname in fileList:
             if fname == "__init__.py":
@@ -138,7 +99,11 @@ def _loadPlugins():
 
             module_name, module_ext = os.path.splitext(fname)
 
-            plugins.append(__import__(module_name))
+            module = importlib.import_module(f'{pkgPath}.{module_name}')
+            if not hasattr(module, 'ID'):
+                # Imported before the plugin descriptions were loaded
+                plugin_utils.loadPluginOnModule(vars(module), module.__name__)
+            plugins.append(module)
 
     for plugin in plugins:
         if not hasattr(plugin, 'ID'):
@@ -495,6 +460,12 @@ class VRayObject(VRayEntity, bpy.types.PropertyGroup):
         default = False
     )
 
+    isVRayEnmesh: bpy.props.BoolProperty(
+        name = "Is V-Ray Enmesh Object",
+        description = "True if this is an enmesh object.",
+        default = False
+    )
+
     material: bpy.props.PointerProperty(
         name = "Material",
         description = "Material of an object that Blender cannot give a material slot to. "
@@ -589,18 +560,6 @@ class VRayLight(VRayCosmosAsset, bpy.types.PropertyGroup):
         update = selectedObjectTagUpdate
     )
 
-    illumination_shadow: bpy.props.EnumProperty(
-        name = "Include / Exclude Type",
-        items = (
-            ('0', "Illumination", ""),
-            ('1', "Shadow Casting", ""),
-            ('2', "Illumination / Shadow", ""),
-        ),
-        default = '2',
-        update = selectedObjectTagUpdate
-    )
-
-
     from vray_blender.plugins.templates.multi_select import TemplateSelectGeometries
     objectList: bpy.props.PointerProperty(
         type = TemplateSelectGeometries
@@ -622,6 +581,7 @@ class VRayLight(VRayCosmosAsset, bpy.types.PropertyGroup):
             ('RECT',        'Rectangle',    ""),
             ('DOME',        'Dome',            ""),
             ('LUMINAIRE',   'Luminaire',    ""),
+            ('CYLINDER',    'Cylinder',     ""),
         ),
         default = 'BLENDER'
     )
@@ -874,6 +834,14 @@ class VRayWindowManager(bpy.types.PropertyGroup):
         description = "The warning about VRayScene objects in IPR was already shown to the user"
     )
 
+    # UI-only state
+    edit_moon: bpy.props.BoolProperty(
+        name = "Edit in Viewport",
+        description = "Drag the moon of the selected sun in the viewport. Dragging overrides the moon azimuth and elevation",
+        default = False,
+        update = lambda self, context: tagRedrawViewport()
+    )
+
     # Sub-group holding all UI state used by the Common tab.
     common_tab: bpy.props.PointerProperty(
         name = "Common Tab UI",
@@ -1060,6 +1028,7 @@ def register():
     _loadPluginAttributes(PLUGINS['OBJECT'],        VRayObject)
     _loadPluginAttributes(PLUGINS['RENDERCHANNEL'], VRayRenderChannel)
     _loadPluginAttributes(PLUGINS['EFFECT'],        None)
+    _loadPluginAttributes(PLUGINS['VOLUME'],        None)
     _loadPluginAttributes(PLUGINS['SETTINGS'],      VRayScene)
     _loadPluginAttributes(PLUGINS['SYSTEM'],        VRayScene)
     _loadPluginAttributes(PLUGINS['TEXTURE'],       None)
@@ -1158,6 +1127,18 @@ def register():
         name = "V-Ray Curves Settings",
         type =  VRayMesh,
         description = "V-Ray curves settings"
+    )
+
+    bpy.types.Volume.vray = bpy.props.PointerProperty(
+        name = "V-Ray Volume Settings",
+        type =  VRayMesh,
+        description = "V-Ray volume settings"
+    )
+
+    bpy.types.GreasePencil.vray = bpy.props.PointerProperty(
+        name = "V-Ray Grease Pencil Settings",
+        type =  VRayMesh,
+        description = "V-Ray grease pencil settings"
     )
 
     bpy.types.Camera.vray = bpy.props.PointerProperty(
@@ -1264,7 +1245,6 @@ def register():
 
 def unregister():
     global PLUGIN_MODULES
-    global PLUGINS_DIRS
 
     for regClass in _getRegClasses():
         bpy.utils.unregister_class(regClass)
@@ -1286,6 +1266,7 @@ def unregister():
     del bpy.types.Collection.vray
     del bpy.types.Curve.vray
     del bpy.types.Curves.vray
+    del bpy.types.GreasePencil.vray
     del bpy.types.Light.vray
     del bpy.types.Material.vray
     del bpy.types.Mesh.vray
@@ -1300,11 +1281,6 @@ def unregister():
     del bpy.types.ViewLayer.vray
     del bpy.types.WindowManager.vray
     del bpy.types.World.vray
-
-    for plugDir in PLUGINS_DIRS:
-        if plugDir in sys.path:
-            sys.path.remove(plugDir)
-    PLUGINS_DIRS = []
 
     for plug in PLUGIN_MODULES:
         del plug

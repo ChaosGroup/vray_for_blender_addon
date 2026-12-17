@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 #include <tsl/robin_map.h>
+#include <tsl/robin_set.h>
 #include <memory>
 #include <initializer_list>
 #include "vassert.h"
@@ -33,6 +34,26 @@ template <typename T, typename Q>
 struct max_type_sizeof<T, Q> {
 	enum { value = compile_time_max<sizeof(T), sizeof(Q)>::value };
 };
+
+// Transparent string hash, allows lookups by std::string_view and const char* without a temporary std::string
+struct string_hash {
+  using is_transparent = void;
+  [[nodiscard]] size_t operator()(const char *txt) const {
+    return std::hash<std::string_view>{}(txt);
+  }
+  [[nodiscard]] size_t operator()(std::string_view txt) const {
+    return std::hash<std::string_view>{}(txt);
+  }
+  [[nodiscard]] size_t operator()(const std::string &txt) const {
+    return std::hash<std::string>{}(txt);
+  }
+};
+
+// String keyed hash containers. StoreHash is on, so probing compares the stored hashes before the strings
+// and rehashing does not hash the keys again.
+template <typename T>
+using StringHashMap = tsl::robin_map<std::string, T, string_hash, std::equal_to<>, std::allocator<std::pair<std::string, T>>, true>;
+using StringHashSet = tsl::robin_set<std::string, string_hash, std::equal_to<>, std::allocator<std::string>, true>;
 
 
 namespace VRayBaseTypes {
@@ -189,9 +210,8 @@ enum ValueType {
 // Enum used when updating plugin parameter values.
 enum PluginUpdateFlags : uint32_t {
 	PluginValueForceUpdate = 1 << 0,
-	PluginValueAsString    = 1 << 1,
-	PluginValueAnimatable  = 1 << 2,
-	PluginReCreateAttr     = 1 << 3,
+	PluginValueAnimatable  = 1 << 1,
+	PluginReCreateAttr     = 1 << 2,
 };
 
 /// Empty value type used to block export of a attribute
@@ -382,8 +402,8 @@ struct AttrImageSet {
 
 	tsl::robin_map<RenderChannelType, AttrImage, std::hash<int>> images;
 	ImageSourceType sourceType;
-	std::unordered_map<std::string, std::string> metadata; ///< Key-value metadata (e.g. Cryptomatte manifest, keyed
-	                                                       ///< by "cryptomatte" or "cryptomatte.<instanceName>" for multi-instance).
+	StringHashMap<std::string> metadata; ///< Key-value metadata (e.g. Cryptomatte manifest, keyed
+	                                     ///< by "cryptomatte" or "cryptomatte.<instanceName>" for multi-instance).
 };
 
 struct AttrColor {

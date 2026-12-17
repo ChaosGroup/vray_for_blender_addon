@@ -5,7 +5,7 @@
 
 import bpy
 
-from vray_blender.exporting.tools import getInputSocketByAttr, removeSocketLinks
+from vray_blender.exporting.tools import getInputSocketByAttr
 from vray_blender.lib import plugin_utils
 from vray_blender.lib.defs import NodeContext, PluginDesc
 from vray_blender.lib.names import Names
@@ -29,10 +29,6 @@ def onUpdateInnerLine(updateSource, context: bpy.types.Context, attrName: str ):
 
     sockLineColor.enabled = drawInnerLine
     sockLineWidth.enabled = drawInnerLine
-
-    if not drawInnerLine:
-        removeSocketLinks(sockLineColor)
-        removeSocketLinks(sockLineWidth)
 
 
 _CURVE_ATTRIBUTES = {'depth_curve': 'depth', 'angular_curve': 'angular'}

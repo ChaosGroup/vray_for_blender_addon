@@ -59,6 +59,23 @@ def register():
     _registerGroupNodeKeymaps()
     _registerFramingKeymaps()
     _registerHiddenSearchKeymap()
+    _registerNodeThumbnailKeymap()
+
+
+def _registerNodeThumbnailKeymap():
+    """ Every left click in the node editor goes to the thumbnail eye operator, which toggles the node
+        whose header eye was hit and passes all other clicks through. See preview/thumbs/eye.py.
+    """
+    from vray_blender import features
+    if bpy.app.background or not features.isEnabled(features.Feature.NODE_THUMBNAILS):
+        return
+
+    kconfVray = bpy.context.window_manager.keyconfigs.addon.keymaps
+    km = kconfVray.get('Node Editor', kconfVray.new(name='Node Editor', space_type='NODE_EDITOR'))
+    items = km.keymap_items
+
+    if 'vray.node_thumbnail_eye' not in items:
+        items.new('vray.node_thumbnail_eye', 'LEFTMOUSE', 'PRESS')
 
 
 def _registerHiddenSearchKeymap():

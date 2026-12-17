@@ -670,14 +670,10 @@ SettingsRTEngine _settingsRTEngine {
   cpu_samples_per_pixel=1;
   gpu_bundle_size=8;
   gpu_samples_per_pixel=1;
-  low_gpu_thread_priority=0;
-  coherent_tracing=0;
   stereo_mode=0;
   stereo_eye_distance=6.5;
   stereo_focus=2;
-  opencl_texsize=512;
   opencl_resizeTextures=0;
-  opencl_textureFormat=2;
   progressive_samples_per_pixel=0;
   undersampling=4;
   disable_render_elements=0;
@@ -951,12 +947,13 @@ BRDFVRayMtl thumbProbeBrdf {
   diffuse=AColor(0, 0, 0, 1);
 }
 
-// The concave corner for ambient occlusion and curvature; see buildscene.py for why it is
-// rendered rather than baked, and why it is ten units across rather than two.
+// The concave corner for ambient occlusion and curvature, a room corner with a cube standing on its floor,
+// scaled past the frame so it fills the thumbnail. See buildscene.py for why it is rendered rather than baked.
+// Sized for TexDirt.radius = 0.1 (a tenth of the edge).
 GeomStaticMesh thumbCornerGeom {
-  vertices=ListVector(Vector(-1.36041, 0.000918161, -0.770469), Vector(-1.16719, 0.327517, -0.643975), Vector(-1.32212, -0.162381, -0.407334), Vector(-1.01227, -0.162381, -0.880616), Vector(-1.1289, 0.164217, -0.28084), Vector(-0.973977, -0.32568, -0.517481), Vector(-0.819055, 0.164218, -0.754122), Vector(-1.26775, 0.041743, -0.625293), Vector(-1.17027, -0.00398081, -0.656134), Vector(-1.25703, -0.00398081, -0.523615), Vector(-1.15955, -0.0497046, -0.554456), Vector(-1.21365, 0.133191, -0.589875), Vector(-1.11617, 0.0874668, -0.620716), Vector(-1.20293, 0.0874668, -0.488197), Vector(-1.10545, 0.041743, -0.519038));
+  vertices=ListVector(Vector(-2.55398, 0.000918109, -1.55187), Vector(-2.51816, 0.000918111, -0.55251), Vector(-1.84732, -0.706189, -1.57719), Vector(-1.84732, 0.708025, -1.57719), Vector(-1.81151, -0.706189, -0.577836), Vector(-1.14067, 0.000918171, -1.60252), Vector(-1.81151, 0.708025, -0.577836), Vector(-2.1137, 0.000918128, -1.50761), Vector(-1.91584, 0.198908, -1.5147), Vector(-1.91584, -0.197072, -1.5147), Vector(-1.71798, 0.000918146, -1.52179), Vector(-2.10367, 0.000918129, -1.22779), Vector(-1.90581, 0.198908, -1.23488), Vector(-1.90581, -0.197072, -1.23488), Vector(-1.70795, 0.000918146, -1.24197));
   faces=ListInt(0, 1, 4, 0, 4, 2, 0, 2, 5, 0, 5, 3, 0, 3, 6, 0, 6, 1, 11, 13, 14, 11, 14, 12, 7, 8, 10, 7, 10, 9, 9, 10, 14, 9, 14, 13, 7, 11, 12, 7, 12, 8, 8, 12, 14, 8, 14, 10, 7, 9, 13, 7, 13, 11);
-  normals=ListVector(Vector(0.870348, -0.408248, -0.275367), Vector(0.483041, 0.816497, 0.316235), Vector(0.0957339, -0.408248, 0.907837), Vector(0.483041, 0.816497, 0.316235), Vector(-0.483041, -0.816497, -0.316235), Vector(0.0957339, -0.408248, 0.907837), Vector(-0.0957339, 0.408248, -0.907837), Vector(0.870348, -0.408248, -0.275367), Vector(-0.870348, 0.408248, 0.275367));
+  normals=ListVector(Vector(0.706653, 0.707107, -0.0253267), Vector(0.0358173, 1.56562e-09, 0.999358), Vector(0.706653, -0.707107, -0.0253267), Vector(0.0358173, 1.56562e-09, 0.999358), Vector(-0.0358173, -1.56562e-09, -0.999358), Vector(0.706653, -0.707107, -0.0253267), Vector(-0.706653, 0.707107, 0.0253267), Vector(0.706653, 0.707107, -0.0253267), Vector(-0.706653, -0.707107, 0.0253267));
   faceNormals=ListInt(0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 5, 5, 5, 5, 5, 5, 6, 6, 6, 6, 6, 6, 7, 7, 7, 7, 7, 7, 8, 8, 8, 8, 8, 8);
   face_mtlIDs=ListInt(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
   map_channels=List(
@@ -974,11 +971,11 @@ Node thumbCornerNode {
   visible=0;
 }
 
-// The same corner at the size TexCurvature's ray sampling expects; see above.
+// The same corner a little bigger, sized for TexCurvature.scale = 0.05.
 GeomStaticMesh thumbCurveGeom {
-  vertices=ListVector(Vector(-56.1763, 0.000915765, -36.6571), Vector(-51.3459, 8.16588, -33.4948), Vector(-55.219, -4.08157, -27.5787), Vector(-47.4729, -4.08157, -39.4108), Vector(-50.3886, 4.0834, -24.4164), Vector(-46.5155, -8.16405, -30.3324), Vector(-42.6425, 4.0834, -36.2484), Vector(-53.8599, 1.02154, -33.0277), Vector(-51.423, -0.121559, -33.7987), Vector(-53.5919, -0.121559, -30.4858), Vector(-51.1549, -1.26465, -31.2568), Vector(-52.5074, 3.30773, -32.1422), Vector(-50.0704, 2.16463, -32.9133), Vector(-52.2394, 2.16463, -29.6003), Vector(-49.8024, 1.02154, -30.3713));
+  vertices=ListVector(Vector(-3.42337, 0.000918071, -2.12104), Vector(-3.3786, 0.000918073, -0.871839), Vector(-2.54005, -0.882965, -2.1527), Vector(-2.54005, 0.884802, -2.1527), Vector(-2.49528, -0.882965, -0.903497), Vector(-1.65674, 0.000918148, -2.18435), Vector(-2.49528, 0.884802, -0.903497), Vector(-2.87303, 0.000918095, -2.06571), Vector(-2.6257, 0.248405, -2.07458), Vector(-2.6257, -0.246569, -2.07458), Vector(-2.37837, 0.000918117, -2.08344), Vector(-2.86049, 0.000918096, -1.71594), Vector(-2.61316, 0.248405, -1.7248), Vector(-2.61316, -0.246569, -1.7248), Vector(-2.36583, 0.000918117, -1.73367));
   faces=ListInt(0, 1, 4, 0, 4, 2, 0, 2, 5, 0, 5, 3, 0, 3, 6, 0, 6, 1, 11, 13, 14, 11, 14, 12, 7, 8, 10, 7, 10, 9, 9, 10, 14, 9, 14, 13, 7, 11, 12, 7, 12, 8, 8, 12, 14, 8, 14, 10, 7, 9, 13, 7, 13, 11);
-  normals=ListVector(Vector(0.870348, -0.408248, -0.275367), Vector(0.483041, 0.816497, 0.316235), Vector(0.0957339, -0.408248, 0.907837), Vector(0.483041, 0.816497, 0.316235), Vector(-0.483041, -0.816497, -0.316235), Vector(0.0957339, -0.408248, 0.907837), Vector(-0.0957339, 0.408248, -0.907837), Vector(0.870348, -0.408248, -0.275367), Vector(-0.870348, 0.408248, 0.275367));
+  normals=ListVector(Vector(0.706653, 0.707107, -0.0253267), Vector(0.0358173, 1.56562e-09, 0.999358), Vector(0.706653, -0.707107, -0.0253267), Vector(0.0358173, 1.56562e-09, 0.999358), Vector(-0.0358173, -1.56562e-09, -0.999358), Vector(0.706653, -0.707107, -0.0253267), Vector(-0.706653, 0.707107, 0.0253267), Vector(0.706653, 0.707107, -0.0253267), Vector(-0.706653, -0.707107, 0.0253267));
   faceNormals=ListInt(0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 5, 5, 5, 5, 5, 5, 6, 6, 6, 6, 6, 6, 7, 7, 7, 7, 7, 7, 8, 8, 8, 8, 8, 8);
   face_mtlIDs=ListInt(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
   map_channels=List(

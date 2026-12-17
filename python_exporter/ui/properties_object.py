@@ -17,7 +17,9 @@ class VRAY_PT_context_node(classes.VRayObjectPanel):
 
     @classmethod
     def poll_custom(cls, context):
-        return context.object.type not in blender_utils.NonGeometryTypes
+        # The enmesh export reads only the object properties from an object tree, which the
+        # Object Properties panel sets up.
+        return (context.object.type not in blender_utils.NonGeometryTypes) and not context.object.vray.isVRayEnmesh
 
     def draw(self, context):
         VRayObject = context.object.vray
@@ -31,87 +33,6 @@ class VRAY_PT_context_node(classes.VRayObjectPanel):
             addOp = "vray.add_nodetree_object"
 
         classes.ntreeWidget(self.layout, VRayObject, "Object Tree", addOp, 'OBJECT')
-
-
-class VRAY_PT_VRayPattern(classes.VRayObjectPanel):
-    bl_label   = "VRayPattern"
-    bl_options = {'DEFAULT_CLOSED'}
-
-    @classmethod
-    def poll_custom(cls, context):
-        return context.scene.vray.Exporter.experimental
-
-    def drawPanelCheckBox(self, context):
-        ob = context.object
-        VRayObject = ob.vray
-        GeomVRayPattern = VRayObject.GeomVRayPattern
-        self.layout.prop(GeomVRayPattern, 'use', text="")
-
-    def draw(self, context):
-        wide_ui = context.region.width > classes.narrowui
-
-        ob = context.object
-        VRayObject = ob.vray
-        GeomVRayPattern = VRayObject.GeomVRayPattern
-
-        layout = self.layout
-        layout.active = GeomVRayPattern.use
-
-        split = layout.split()
-        split.label(text="Pattern Object:")
-        split.prop_search(GeomVRayPattern, 'pattern_object',
-                          context.scene,   'objects',
-                          text="")
-
-        layout.separator()
-
-        layout.prop(GeomVRayPattern, 'crop_size')
-        layout.operator('vray.pattern_fit', icon='MOD_MESHDEFORM')
-        layout.separator()
-
-        split = layout.split()
-        col = split.column()
-        col.prop(GeomVRayPattern, 'height')
-        if wide_ui:
-            col = split.column()
-        col.prop(GeomVRayPattern, 'shift')
-
-        layout.separator()
-
-        layout.prop(GeomVRayPattern, 'use_real_world')
-        split = layout.split()
-        col = split.column()
-        col.prop(GeomVRayPattern, 'tiling_u', text="U")
-        if wide_ui:
-            col = split.column()
-        col.prop(GeomVRayPattern, 'tiling_v', text="V")
-
-        layout.label(text="Polygon ID:")
-        split = layout.split()
-        col = split.column()
-        col.prop(GeomVRayPattern, 'polygon_id_from', text="From")
-        if wide_ui:
-            col = split.column()
-        col.prop(GeomVRayPattern, 'polygon_id_to', text="To")
-
-        layout.label(text="Random Segment Count:")
-        split = layout.split()
-        col = split.column()
-        col.prop(GeomVRayPattern, 'random_segment_u', text="U")
-        if wide_ui:
-            col = split.column()
-        col.prop(GeomVRayPattern, 'random_segment_v', text="V")
-
-        layout.prop(GeomVRayPattern, 'random_segment_seed')
-
-        layout.separator()
-
-        split = layout.split()
-        col = split.column()
-        col.prop(GeomVRayPattern, 'render_base_object')
-        if wide_ui:
-            col = split.column()
-        col.prop(GeomVRayPattern, 'render_pattern_object')
 
 
 class VRAY_PT_object_properties(classes.VRayObjectPanel):
@@ -168,7 +89,7 @@ class VRAY_PT_VRayClipper(classes.VRayObjectPanel):
         obj = context.object
         if not obj:
             return False
-        nonClipperObject = obj.vray.isVRayDecal or obj.vray.isVRayFur
+        nonClipperObject = obj.vray.isVRayDecal or obj.vray.isVRayFur or obj.vray.isVRayEnmesh
         return (obj.type not in cls.incompatTypes) and classes.VRayObjectPanel.poll(context) and not nonClipperObject
 
     def drawPanelCheckBox(self, context):
@@ -262,7 +183,6 @@ class VRAY_PT_Advanced(classes.VRayObjectPanel):
 def getRegClasses():
     return (
         VRAY_PT_context_node,
-        VRAY_PT_VRayPattern,
 
         VRAY_PT_object_properties,
         VRAY_PT_object_motion_blur,

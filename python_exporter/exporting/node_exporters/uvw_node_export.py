@@ -2,11 +2,14 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+import bpy
+
 from vray_blender.exporting import node_export as commonNodesExport
-from vray_blender.lib.defs import *
+from vray_blender.lib import plugin_utils
+from vray_blender.lib.defs import AttrPlugin, NodeContext, PluginDesc
 from vray_blender.lib.names import Names
 from vray_blender.lib.attribute_utils import getAttrDesc
-from vray_blender.exporting.tools import *
+from vray_blender.exporting.tools import MAPPING_TYPE_TO_UVW_PLUGIN, getInputSocketByAttr
 from vray_blender.plugins import getPluginModule
 
 # Flags for the different UVWGenRandomizer modes
@@ -24,7 +27,7 @@ UVWGenRandomizerModes = {
 
 
 def exportDefaultUVWGenChannel(nodeCtx: NodeContext):
-    """ Export a UVWGenChannel plugin with the default settings.
+    """ Export a UVWGenChannel plugin with the default settings, or an object-space UVWGenProjection for volumes.
 
         @returns A newly exported plugin on the first invocation, a cached copy after that.
     """
@@ -33,6 +36,16 @@ def exportDefaultUVWGenChannel(nodeCtx: NodeContext):
         uvwGenChannel = PluginDesc(f'defaultUVWGen_{Names.objectData(nodeCtx.rootObj)}', 'UVWGenChannel')
         uvwGenChannel.setAttribute('uvw_channel', -1)
         return commonNodesExport.exportPluginWithStats(nodeCtx, uvwGenChannel)
+
+    # Volumes have no UVs, so their textures are mapped by the object-space position of the shaded point
+    if nodeCtx.isVolume:
+        if not (plugin := nodeCtx.exporterCtx.defaultPlugins.get('UVWGenProjection_volume')):
+            uvwGenProjection = PluginDesc('defaultUVWGenProjection_volume', 'UVWGenProjection')
+            uvwGenProjection.setAttribute('type', 15) # object
+            uvwGenProjection.setAttribute('object_space', 1)
+            plugin = commonNodesExport.exportPluginWithStats(nodeCtx, uvwGenProjection, False)
+            nodeCtx.exporterCtx.defaultPlugins['UVWGenProjection_volume'] = plugin
+        return plugin
 
     treeType = nodeCtx.ntree.vray.tree_type if nodeCtx.ntree else ''
     DEFAULT_PLUGIN_TYPE = f'UVWGenChannel_{treeType}'
@@ -127,16 +140,40 @@ def exportVRayNodeUVWMapping(nodeCtx: NodeContext):
             uvwPluginDesc.setAttribute('mapping_type', 'spherical', True)
 
     elif uvwPluginType == 'UVWGenMayaPlace2dTexture':
-        # uv_set_name holds a UV layer name selected via prop_search (e.g. 'vray_channel_id_1').
-        # Convert it to an integer uvw_channel. The geometry exporter ensures 'vray_channel_id_N'
-        # UV layers are placed at map_channel position N, so the original channel ID is correct
-        # for both proxy objects and converted meshes.
-        uvSetName = getattr(node, uvwPluginType).uv_set_name
-        if uvSetName.startswith('vray_channel_id_'):
-            try:
-                uvwPluginDesc.setAttribute('uvw_channel', int(uvSetName[len('vray_channel_id_'):]))
-                uvwPluginDesc.setAttribute('uv_set_name', '')
-            except ValueError:
-                pass
+        setUVSetAttrs(uvwPluginDesc, getattr(node, uvwPluginType).uv_set_name)
 
-    return commonNodesExport.exportPluginWithStats(nodeCtx, uvwPluginDesc)
+    plugin = commonNodesExport.exportPluginWithStats(nodeCtx, uvwPluginDesc)
+
+    # Link camera_view after the scene export, once ViewExporter has exported the RenderView.
+    if uvwPluginType == 'UVWGenProjection' and uvwPluginDesc.vrayPropGroup.type == '8':
+        camera = None if nodeCtx.exporterCtx.preview else uvwPluginDesc.vrayPropGroup.projection_camera.boundPropObj
+        cameraView = AttrPlugin(Names.projectorView(camera)) if camera else AttrPlugin()
+        nodeCtx.exporterCtx.registerReferencedPluginParam(plugin.name, 'camera_view', cameraView)
+
+        # A picked camera projects with the scene's aspect ratio, not the viewport's in viewport IPR.
+        plugin_utils.updateValue(nodeCtx.renderer, plugin.name, 'fittype', 1 if camera else 0)
+        if camera:
+            renderSettings = nodeCtx.exporterCtx.dg.scene.render
+            plugin_utils.updateValue(nodeCtx.renderer, plugin.name, 'film_gate_w', float(renderSettings.resolution_x))
+            plugin_utils.updateValue(nodeCtx.renderer, plugin.name, 'film_gate_h', float(renderSettings.resolution_y))
+
+    return plugin
+
+
+def setUVSetAttrs(uvwPluginDesc: PluginDesc, uvSetName: str, nameAttr='uv_set_name', channelAttr='uvw_channel'):
+    """ Set the UV layer used by a UVWGenMayaPlace2dTexture plugin, or by the 'nameAttr' and
+        'channelAttr' pair of another plugin.
+
+        uvSetName holds a UV layer name selected via prop_search (e.g. 'vray_channel_id_1').
+        Convert it to an integer uvw_channel. The geometry exporter ensures 'vray_channel_id_N'
+        UV layers are placed at map_channel position N, so the original channel ID is correct
+        for both proxy objects and converted meshes.
+    """
+    uvwPluginDesc.setAttribute(nameAttr, uvSetName)
+
+    if uvSetName.startswith('vray_channel_id_'):
+        try:
+            uvwPluginDesc.setAttribute(channelAttr, int(uvSetName[len('vray_channel_id_'):]))
+            uvwPluginDesc.setAttribute(nameAttr, '')
+        except ValueError:
+            pass

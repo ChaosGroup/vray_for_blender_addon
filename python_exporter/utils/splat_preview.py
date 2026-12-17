@@ -47,6 +47,9 @@ _SPACING_SAMPLES = 2000
 # gaps wherever the spacing varies, so they are overlapped a little to read as a surface.
 _POINT_OVERLAP = 2.0
 
+# Smallest distance, in pixels, at which a click still hits a preview point or bounding box edge.
+_PICK_RADIUS_PX = 5.0
+
 # GeomGaussians.preview_type enum values (see GeomGaussians.custom.json).
 _PREVIEW_DISABLED  = '0'
 _PREVIEW_BBOX      = '1'
@@ -57,20 +60,27 @@ _PREVIEW_UNLIMITED = '3'
 # 'primitives': int} or None.
 _previewData: dict[str, dict | None] = {}
 
-# (filePath, count) -> (GPU batch of subsampled points, inter-point spacing), (None, 0.0) if
-# there is nothing to draw.
+# (filePath, count) -> (coords, colors, inter-point spacing) of up to `count` subsampled preview
+# points, or None if the model has fewer than two points.
+_pointSamples: dict = {}
+
+# (filePath, count) -> GPU batch of the points in _pointSamples, or None if there is nothing to draw.
 _previewBatches: dict = {}
 
 # Points are sized in world space, so the shader has to divide by the clip-space w; the builtin
 # POINT_FLAT_COLOR takes a uniform pixel size only. Built on first draw (needs a GPU context).
 _pointShader = None
 
-# Names of Gaussian splat objects in the current scene (None = cache invalid, rebuilt lazily on next draw).
-_splatObjectNames: set[str] | None = None
+# Scene session_uid -> names of the Gaussian splat objects in the scene. A scene missing here is
+# walked again on its next draw.
+_splatObjectNames: dict[int, set[str]] = {}
+
+# The frame of the last depsgraph update, to tell a frame change from other scene updates.
+_lastFrame = None
 
 _drawHandler = None
 
-# Local indices of the 12 bounding-box edges, for the corner ordering produced in _drawBoundingBox.
+# Local indices of the 12 bounding-box edges, for the corner ordering produced by _bboxCorners.
 _BBOX_EDGES = ((0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7))
 
 
@@ -145,32 +155,39 @@ def _getPreviewData(filePath: str):
     return _previewData[filePath]
 
 
-def _dropBatches(filePath: str):
-    """ Release any cached GPU batches built for a file path. """
-    for key in [k for k in _previewBatches if k[0] == filePath]:
-        del _previewBatches[key]
+def _dropOtherCounts(cache: dict, filePath: str, count: int):
+    """ Drop the entries of a (filePath, count) keyed cache built for other counts of filePath.
+
+        At most one entry is kept per file path. Otherwise dragging the preview_point_count
+        slider (a different `count` on every redraw) would accumulate a fresh, never-revisited
+        entry per intermediate value for the whole session.
+    """
+    for key in [k for k in cache if k[0] == filePath and k[1] != count]:
+        del cache[key]
 
 
-def _getPointsBatch(filePath: str, count: int):
-    """ Return a cached (GPU points batch, inter-point spacing) for up to `count` (subsampled)
-        points. The spacing is measured on the points actually drawn, so thinning the preview
-        widens it and the points grow to match.
+def _dropPointCaches(filePath: str):
+    """ Release the point samples and GPU batches built for a file path. """
+    for cache in (_pointSamples, _previewBatches):
+        for key in [k for k in cache if k[0] == filePath]:
+            del cache[key]
 
-        At most one batch is kept per file path: building a batch for a new `count`
-        first drops the file's previous batch. Otherwise dragging the preview_point_count
-        slider (a different `count` on every redraw) would accumulate a fresh, never-
-        revisited GPU batch per intermediate value for the whole session.
+
+def _getPointSamples(filePath: str, count: int):
+    """ Return the cached (coords, colors, inter-point spacing) of up to `count` (subsampled)
+        preview points, or None. The spacing is measured on the sampled points, so thinning the
+        preview widens it and the points grow to match.
     """
     key = (filePath, count)
-    if key in _previewBatches:
-        return _previewBatches[key]
+    if key in _pointSamples:
+        return _pointSamples[key]
 
-    _dropBatches(filePath)
+    _dropOtherCounts(_pointSamples, filePath, count)
 
     data = _getPreviewData(filePath)
     if not data or data['coords'].shape[0] < 2:
-        _previewBatches[key] = (None, 0.0)
-        return _previewBatches[key]
+        _pointSamples[key] = None
+        return None
 
     coords = data['coords']
     colors = data['colors']
@@ -182,9 +199,29 @@ def _getPointsBatch(filePath: str, count: int):
         coords = np.ascontiguousarray(coords[::step][:count])
         colors = np.ascontiguousarray(colors[::step][:count])
 
-    batch = batch_for_shader(_getPointShader(), 'POINTS', {"pos": coords, "color": colors})
-    _previewBatches[key] = (batch, _pointSpacing(coords))
-    return _previewBatches[key]
+    _pointSamples[key] = (coords, colors, _pointSpacing(coords))
+    return _pointSamples[key]
+
+
+def _getPointsBatch(filePath: str, count: int):
+    """ Return the cached GPU points batch of _getPointSamples(filePath, count), or None. """
+    key = (filePath, count)
+    if key in _previewBatches:
+        return _previewBatches[key]
+
+    _dropOtherCounts(_previewBatches, filePath, count)
+
+    batch = None
+    if samples := _getPointSamples(filePath, count):
+        coords, colors, _spacing = samples
+        batch = batch_for_shader(_getPointShader(), 'POINTS', {"pos": coords, "color": colors})
+    _previewBatches[key] = batch
+    return batch
+
+
+def _drawnPointCount(gg, total: int) -> int:
+    """ How many of the model's `total` preview points are drawn in the splat's preview mode. """
+    return total if gg.preview_type == _PREVIEW_UNLIMITED else min(gg.preview_point_count, total)
 
 
 def getSplatFile(obj: bpy.types.Object) -> str:
@@ -193,71 +230,66 @@ def getSplatFile(obj: bpy.types.Object) -> str:
     return bpy.path.abspath(filePath) if filePath else ""
 
 
-def _emptyDisplayTypeFor(previewType: str) -> str:
-    """ The Empty shows the bbox cube in every preview mode except 'Bounding Box', where the GPU
-        preview already draws the exact box - there the Empty reverts to plain axes so the two
-        boxes don't overlap. """
-    return 'PLAIN_AXES' if previewType == _PREVIEW_BBOX else 'CUBE'
-
-
-def _applyEmptyDisplay(obj: bpy.types.Object, bbox):
-    """ Size the splat's Empty to the largest side of the model's bounding box and set its
-        display type for the current preview mode (see _emptyDisplayTypeFor), so the viewport
-        shows the splat's extent instead of the default plain axes.
-
-        The bbox comes from the (cached) preview data, so it is computed only once per file, and
-        the resulting size is stored on the Object - drawing the cube is then a free, native
-        Empty display with no per-redraw cost.
+def _hideEmpty(obj: bpy.types.Object):
+    """ Keep the splat's Empty out of sight: the splat is shown by its preview and selected by
+        clicking it (see utils.splat_select). An Empty cannot be hidden on its own, so it is drawn
+        as plain axes of the smallest size.
     """
-    obj.empty_display_type = _emptyDisplayTypeFor(obj.vray.GeomGaussians.preview_type)
-    if bbox is None:
-        return
-    bbMin, bbMax = bbox
-    maxSide = max(bbMax.x - bbMin.x, bbMax.y - bbMin.y, bbMax.z - bbMin.z)
-    if maxSide > 0.0:
-        # A 'CUBE' Empty spans [-size, +size] on each axis, so its edge is 2*empty_display_size:
-        # halve the largest bbox side so the cube edge matches it.
-        obj.empty_display_size = maxSide / 2.0
+    obj.empty_display_type = 'PLAIN_AXES'
+    obj.empty_display_size = obj.bl_rna.properties['empty_display_size'].hard_min
 
 
 def loadPreview(obj: bpy.types.Object):
-    """ Generate and cache the preview points for a splat object's file and size the object's
-        Empty to the model's bounding box. Returns an error message on failure (None on
-        success). Safe to call outside of a draw context.
+    """ Generate and cache the preview points for a splat object's file and store the model's
+        bounding box on the splat. Returns an error message on failure (None on success). Safe
+        to call outside of a draw context.
     """
+    _hideEmpty(obj)
+
     filePath = getSplatFile(obj)
     if not filePath:
         return "No Gaussian splat file set"
 
     data = vray_splat.loadVRaySplatPreview(filePath)
     _previewData[filePath] = data
-    # Drop any batches built for the previous content of this file path.
-    _dropBatches(filePath)
+    # Drop any points sampled for the previous content of this file path.
+    _dropPointCaches(filePath)
 
     if data is None:
         return f"Can't load the Gaussian splat preview - the file format of '{os.path.basename(filePath)}' is not supported"
 
-    _applyEmptyDisplay(obj, data['bbox'])
+    if (bbox := data['bbox']) is not None:
+        gg = obj.vray.GeomGaussians
+        gg.bbox_min, gg.bbox_max = bbox
     return None
 
 
+def _storedBBox(gg):
+    """ The (min, max) bounding box stored by loadPreview, or None if none was stored. """
+    bbMin, bbMax = Vector(gg.bbox_min), Vector(gg.bbox_max)
+    return (bbMin, bbMax) if bbMin != bbMax else None
+
+
 def _gaussianTransform(obj: bpy.types.Object) -> Matrix:
-    """ Object transform combined with the splat's flip_axis rotation and scale, so the preview
-        matches how V-Ray will place the model. Mirrors the C4D getGaussianTransformation(). """
-    pg = obj.vray.GeomGaussians
-    flip = pg.flip_axis
-    flipMatrix = Matrix.Identity(4)
-    if flip == '1':
-        # flip_axis 1: rotation of -90 degrees around X (see GeomGaussians.flip_axis description).
-        flipMatrix = Matrix.Rotation(math.radians(-90.0), 4, 'X')
-    elif flip == '2':
-        # flip_axis 2: 90 degrees around Y, then flip Y.
-        flipMatrix = Matrix.Diagonal((1.0, -1.0, 1.0, 1.0)) @ Matrix.Rotation(math.radians(90.0), 4, 'Y')
-
-    return obj.matrix_world @ flipMatrix @ Matrix.Scale(pg.scale, 4)
+    """ The transform V-Ray renders the model with: the splat's Node transform followed by the
+        flip_axis rotation and scale applied by GeomGaussians. """
+    return obj.matrix_world @ vray_splat.getModelTransform(obj.vray.GeomGaussians)
 
 
-def _computeSizeUniforms(obj: bpy.types.Object, transform: Matrix, spacing: float):
+def _footprintSizeFactor(transform: Matrix, spacing: float, projScale: float, regionHeight: int) -> float:
+    """ The pixel size, times the clip-space w, of a point covering _POINT_OVERLAP spacings, so
+        that the points read as a surface. projScale is element [1][1] of the view's projection
+        matrix.
+    """
+    # The spacing is in the model's own units; the transform carries it into the scene.
+    worldSpacing = spacing * sum(transform.col[i].to_3d().length for i in range(3)) / 3.0
+    # Clip space spans [-1, 1] over the region height, so a length L at depth w covers
+    # L * projScale * (height / 2) / w pixels. The shader supplies the division by w.
+    return worldSpacing * _POINT_OVERLAP * projScale * (regionHeight / 2.0)
+
+
+def _computeSizeUniforms(obj: bpy.types.Object, transform: Matrix, spacing: float,
+                         projScale: float, regionHeight: int):
     """ The (worldSizeFactor, pixelSize) pair for _getPointShader.
         - Auto radius: each point is drawn a fixed multiple of the spacing between the points
           being drawn, so the cloud reads as a surface at every zoom level and thinning it with
@@ -267,68 +299,150 @@ def _computeSizeUniforms(obj: bpy.types.Object, transform: Matrix, spacing: floa
     gg = obj.vray.GeomGaussians
     radius = gg.preview_point_radius
 
-    if not gg.preview_auto_radius or spacing <= 0.0:
+    if not gg.preview_auto_radius or spacing <= 0.0 or regionHeight <= 0:
         return 0.0, radius * _BASE_POINT_PX
 
-    region = bpy.context.region
-    if not region:
-        return 0.0, radius * _BASE_POINT_PX
-
-    # The spacing is in the model's own units; the transform carries it into the scene.
-    worldSpacing = spacing * sum(transform.col[i].to_3d().length for i in range(3)) / 3.0
-    # Clip space spans [-1, 1] over the region height, so a length L at depth w covers
-    # L * projScale * (height / 2) / w pixels. The shader supplies the division by w.
-    projScale = gpu.matrix.get_projection_matrix()[1][1]
-    return worldSpacing * _POINT_OVERLAP * projScale * (region.height / 2.0) * radius, 0.0
+    return _footprintSizeFactor(transform, spacing, projScale, regionHeight) * radius, 0.0
 
 
-def _drawBoundingBox(obj: bpy.types.Object, transform: Matrix, bbox):
+def _viewerInModel(transform: Matrix, viewMatrix: Matrix, projMatrix: Matrix) -> Vector:
+    """ The viewer in the model space of 'transform', in homogeneous coordinates: the eye point
+        (w = 1) of a perspective view, the direction towards the viewer (w = 0) of an
+        orthographic one.
+    """
+    viewInv = viewMatrix.inverted()
+    isPerspective = projMatrix[3][3] == 0.0
+    viewer = viewInv.col[3] if isPerspective else viewInv.col[2]
+    return transform.inverted_safe() @ viewer
+
+
+def _splitBoxEdges(bbox, viewer: Vector):
+    """ Split _BBOX_EDGES into (front, back) edges. An edge is at the back when neither of its
+        two faces faces the viewer, as returned by _viewerInModel.
+    """
     bbMin, bbMax = bbox
-    corners = [Vector((x, y, z)) for x in (bbMin.x, bbMax.x) for y in (bbMin.y, bbMax.y) for z in (bbMin.z, bbMax.z)]
-    coords = [corners[i] for edge in _BBOX_EDGES for i in edge]
+
+    def facesViewer(axis: int, atMax: int) -> bool:
+        if atMax:
+            return viewer[axis] - bbMax[axis] * viewer.w > 0.0
+        return bbMin[axis] * viewer.w - viewer[axis] > 0.0
+
+    front, back = [], []
+    for a, b in _BBOX_EDGES:
+        # Bit (2 - axis) of a corner index tells whether the corner is at the box min or max along
+        # that axis (see _bboxCorners). The faces of an edge are along the axes it does not span.
+        faces = [(axis, (a >> (2 - axis)) & 1) for axis in range(3) if not ((a ^ b) >> (2 - axis)) & 1]
+        (front if any(facesViewer(*face) for face in faces) else back).append((a, b))
+    return front, back
+
+
+def _bboxCorners(bbox) -> list[Vector]:
+    """ The 8 corners of the bounding box. Bit 2 / 1 / 0 of a corner index selects bbMax over
+        bbMin along x / y / z.
+    """
+    bbMin, bbMax = bbox
+    return [Vector((x, y, z)) for x in (bbMin.x, bbMax.x) for y in (bbMin.y, bbMax.y) for z in (bbMin.z, bbMax.z)]
+
+
+def _drawBoundingBox(obj: bpy.types.Object, transform: Matrix, bbox, edges, depthTest=False):
+    """ Draw the given edges (pairs of corner indices, as in _BBOX_EDGES) of the bounding box,
+        hidden by the depth buffer when 'depthTest' is set.
+    """
+    if not edges:
+        return
+
+    corners = _bboxCorners(bbox)
+    coords = [corners[i] for edge in edges for i in edge]
 
     theme = bpy.context.preferences.themes[0].view_3d
-    color = (*theme.object_active, 1.0) if obj == bpy.context.active_object else (*theme.wire, 1.0)
+    if obj == bpy.context.active_object:
+        color = (*theme.object_active, 1.0)
+    elif obj.select_get():
+        color = (*theme.object_selected, 1.0)
+    else:
+        color = (*theme.wire, 1.0)
 
     shader = gpu.shader.from_builtin('UNIFORM_COLOR')
     batch = batch_for_shader(shader, 'LINES', {"pos": coords})
 
+    prevDepthTest = gpu.state.depth_test_get()
+    if depthTest:
+        gpu.state.depth_test_set('LESS_EQUAL')
     gpu.matrix.push()
     gpu.matrix.multiply_matrix(transform)
     shader.bind()
     shader.uniform_float("color", color)
     batch.draw(shader)
     gpu.matrix.pop()
+    gpu.state.depth_test_set(prevDepthTest)
 
 
-def drawSplatPreview():
-    """ Draw the viewport preview for all Gaussian splat objects. """
-    global _splatObjectNames
+def isXRay(shading: bpy.types.View3DShading) -> bool:
+    if shading.type == 'WIREFRAME':
+        return shading.show_xray_wireframe
+    return shading.type == 'SOLID' and shading.show_xray
 
-    space3d = bpy.context.space_data
-    if not isinstance(space3d, bpy.types.SpaceView3D):
-        return
 
-    if space3d.shading.type != 'SOLID':
-        return
+def _backEdgesHidden(space3d: bpy.types.SpaceView3D) -> bool:
+    """ Wireframe shading without X-ray hides the wires at the back of the objects, so the box
+        is drawn without its back edges, like the wires of a solid box.
+    """
+    return space3d.shading.type == 'WIREFRAME' and not isXRay(space3d.shading)
 
+
+def _boxDrawn(space3d: bpy.types.SpaceView3D, obj: bpy.types.Object) -> bool:
+    """ The bounding box is shown for a selected splat, and always in the Bounding Box preview
+        and in wireframe shading, where it is all that is drawn of the splat.
+    """
+    gg = obj.vray.GeomGaussians
+    return space3d.overlay.show_overlays and (obj.select_get()
+                                              or gg.preview_type == _PREVIEW_BBOX
+                                              or space3d.shading.type == 'WIREFRAME')
+
+
+def _pointsDrawn(space3d: bpy.types.SpaceView3D, gg) -> bool:
+    return space3d.shading.type == 'SOLID' and gg.preview_type in (_PREVIEW_LIMITED, _PREVIEW_UNLIMITED)
+
+
+def _isRenderedByVRay(context: bpy.types.Context, space3d: bpy.types.SpaceView3D) -> bool:
+    """ True when space3d shows the V-Ray viewport render, which draws the splats themselves. """
+    from vray_blender.lib.engine_utils import pollEngine
+    return space3d.shading.type == 'RENDERED' and pollEngine(context)
+
+
+def _sceneSplats(scene: bpy.types.Scene) -> list[bpy.types.Object]:
+    """ The Gaussian splat objects of the scene. The scene is walked only when its splats are not
+        cached or a cached name no longer belongs to a splat, e.g. after a rename.
+    """
+    if (names := _splatObjectNames.get(scene.session_uid)) is not None:
+        objs = [bpy.data.objects.get(name) for name in names]
+        if all(obj and obj.vray.isVRayGaussian for obj in objs):
+            return objs
+
+    objs = [obj for obj in scene.objects if obj.vray.isVRayGaussian]
+    _splatObjectNames[scene.session_uid] = {obj.name for obj in objs}
+    return objs
+
+
+def _previewedSplats(context: bpy.types.Context, space3d: bpy.types.SpaceView3D, withDisabled=False,
+                     mayLoad=None):
+    """ Yield (obj, filePath, preview data, model->world transform) for every Gaussian splat
+        with a viewport preview in space3d, and also for the ones with a Disabled preview when
+        'withDisabled' is set. Shared by the drawing and the picking, so that exactly what is
+        drawn can be clicked.
+
+        Loading the preview data of a file runs vraytools. When 'mayLoad' is given, a splat whose
+        data is not loaded yet is skipped if mayLoad(obj) is False.
+    """
     # Don't draw the preview while editing another object.
-    if bpy.context.active_object and bpy.context.active_object.mode != 'OBJECT':
+    if context.active_object and context.active_object.mode != 'OBJECT':
         return
 
-    if _splatObjectNames is None:
-        _splatObjectNames = {o.name for o in bpy.context.scene.objects if o.vray.isVRayGaussian}
-
-    pointShader = _getPointShader()
-
-    for objName in _splatObjectNames:
-        obj = bpy.data.objects.get(objName)
-        if not obj or not obj.visible_get():
+    for obj in _sceneSplats(context.scene):
+        if not obj.visible_get():
             continue
 
-        gg = obj.vray.GeomGaussians
-        previewType = gg.preview_type
-        if previewType == _PREVIEW_DISABLED:
+        if obj.vray.GeomGaussians.preview_type == _PREVIEW_DISABLED and not withDisabled:
             continue
 
         if space3d.local_view and not obj.local_view_get(space3d):
@@ -338,36 +452,235 @@ def drawSplatPreview():
         if not filePath:
             continue
 
+        if mayLoad and filePath not in _previewData and not mayLoad(obj):
+            continue
+
         data = _getPreviewData(filePath)
         if not data or data['bbox'] is None:
             continue
 
-        transform = _gaussianTransform(obj)
+        yield obj, filePath, data, _gaussianTransform(obj)
 
-        if previewType == _PREVIEW_BBOX:
-            _drawBoundingBox(obj, transform, data['bbox'])
+
+def _drawPoints(transform: Matrix, batch, worldSizeFactor: float, pixelSize: float, depthOnly=False):
+    """ Draw a points batch with the given _getPointShader uniforms, into the depth buffer only
+        when 'depthOnly' is set.
+    """
+    pointShader = _getPointShader()
+
+    prevDepthTest = gpu.state.depth_test_get()
+    gpu.state.depth_test_set('LESS_EQUAL')
+    if depthOnly:
+        gpu.state.color_mask_set(False, False, False, False)
+    gpu.state.program_point_size_set(True)   # honor gl_PointSize written by the shader
+    gpu.matrix.push()
+    gpu.matrix.multiply_matrix(transform)
+    pointShader.bind()
+    pointShader.uniform_float("worldSizeFactor", worldSizeFactor)
+    pointShader.uniform_float("pixelSize", pixelSize)
+    batch.draw(pointShader)
+    gpu.matrix.pop()
+    gpu.state.program_point_size_set(False)
+    if depthOnly:
+        gpu.state.color_mask_set(True, True, True, True)
+    gpu.state.depth_test_set(prevDepthTest)
+
+
+def drawSplatPreview():
+    """ Draw the viewport preview for all Gaussian splat objects: the bounding box in every
+        shading mode (see _boxDrawn), the point cloud in solid shading only. The splat, drawn by
+        its points or by the V-Ray viewport render, hides the back edges of its own bounding box;
+        the other edges are drawn over it. Meshes in front hide the edges, except in X-ray. In
+        wireframe shading without X-ray the back edges are not drawn (see _backEdgesHidden).
+    """
+    space3d = bpy.context.space_data
+    if not isinstance(space3d, bpy.types.SpaceView3D):
+        return
+
+    region = bpy.context.region
+    regionHeight = region.height if region else 0
+    viewMatrix = gpu.matrix.get_model_view_matrix()
+    projMatrix = gpu.matrix.get_projection_matrix()
+    projScale = projMatrix[1][1]
+    rendered = _isRenderedByVRay(bpy.context, space3d)
+    # The depth buffer holds the scene meshes even in X-ray, where they are drawn see-through.
+    meshesHide = not isXRay(space3d.shading)
+
+    for obj, filePath, data, transform in _previewedSplats(bpy.context, space3d):
+        gg = obj.vray.GeomGaussians
+        count = _drawnPointCount(gg, data['coords'].shape[0])
+        pointsDrawn = _pointsDrawn(space3d, gg)
+        boxDrawn = _boxDrawn(space3d, obj)
+        renderedSplat = rendered and gg.affect_camera and boxDrawn
+        batch = _getPointsBatch(filePath, count) if pointsDrawn or renderedSplat else None
+        spacing = _getPointSamples(filePath, count)[2] if batch else 0.0
+
+        frontEdges, backEdges = (), ()
+        if boxDrawn:
+            frontEdges = _BBOX_EDGES
+            if batch or _backEdgesHidden(space3d):
+                viewer = _viewerInModel(transform, viewMatrix, projMatrix)
+                frontEdges, backEdges = _splitBoxEdges(data['bbox'], viewer)
+
+        if pointsDrawn:
+            # Every point lies inside the box, so it is in front of any back edge it covers and
+            # simply drawing the points after the back edges hides those.
+            _drawBoundingBox(obj, transform, data['bbox'], backEdges, depthTest=meshesHide)
+            if batch:
+                _drawPoints(transform, batch, *_computeSizeUniforms(obj, transform, spacing, projScale, regionHeight))
+            _drawBoundingBox(obj, transform, data['bbox'], frontEdges, depthTest=meshesHide)
+        else:
+            # Drawn before the depth-only points below, so that only the meshes hide them.
+            _drawBoundingBox(obj, transform, data['bbox'], frontEdges, depthTest=meshesHide)
+            if batch and backEdges:
+                # The V-Ray viewport render draws the splat itself. Its preview points, each covering
+                # its share of the model as in pickSplat, are drawn into the depth buffer only, so that
+                # the depth test hides the back edges behind them.
+                _drawPoints(transform, batch, _footprintSizeFactor(transform, spacing, projScale, regionHeight), 0.0,
+                            depthOnly=True)
+                _drawBoundingBox(obj, transform, data['bbox'], backEdges, depthTest=True)
+
+
+def _toRegion(clip: Vector, region: bpy.types.Region) -> Vector:
+    return Vector(((clip.x / clip.w * 0.5 + 0.5) * region.width, (clip.y / clip.w * 0.5 + 0.5) * region.height))
+
+
+def _discRadius(w, worldSizeFactor: float, pixelSize: float, maxPixels: float):
+    """ The pick radius, in pixels, of points at clip w (a scalar or an array). The disc size is
+        given as for _getPointShader and clamped to maxPixels; the radius is at least
+        _PICK_RADIUS_PX.
+    """
+    size = worldSizeFactor / np.maximum(w, 1e-4) if worldSizeFactor > 0.0 else np.full(np.shape(w), pixelSize)
+    return np.maximum(np.clip(size, 1.0, maxPixels) * 0.5, _PICK_RADIUS_PX)
+
+
+def _pickPoints(coords, transform: Matrix, rv3d: bpy.types.RegionView3D, region: bpy.types.Region,
+                mouse: Vector, sizes: tuple):
+    """ (clip w, model-space point) of the nearest of the model-space 'coords' whose disc covers
+        the mouse, or None. 'sizes' are the arguments of _discRadius after w.
+    """
+    m = np.array(rv3d.perspective_matrix @ transform, dtype=np.float32)
+    w = coords @ m[3, :3] + m[3, 3]
+    inFront = w > 1e-6
+    safeW = np.where(inFront, w, 1.0)
+    sx = ((coords @ m[0, :3] + m[0, 3]) / safeW * 0.5 + 0.5) * region.width
+    radius = _discRadius(safeW, *sizes)
+
+    # Cull on x first, so y is computed only for the few remaining candidates.
+    candidates = np.flatnonzero(inFront & (np.abs(sx - mouse.x) <= radius))
+    if candidates.size == 0:
+        return None
+    sy = ((coords[candidates] @ m[1, :3] + m[1, 3]) / w[candidates] * 0.5 + 0.5) * region.height
+    dist2 = (sx[candidates] - mouse.x) ** 2 + (sy - mouse.y) ** 2
+    hits = candidates[dist2 <= radius[candidates] ** 2]
+    if hits.size == 0:
+        return None
+
+    nearest = hits[np.argmin(w[hits])]
+    return float(w[nearest]), Vector(coords[nearest])
+
+
+def _boxCorners(transform: Matrix, bbox, rv3d: bpy.types.RegionView3D):
+    """ The model-space corners of the bounding box and their clip-space positions. """
+    corners = _bboxCorners(bbox)
+    toClip = rv3d.perspective_matrix @ transform
+    return corners, [toClip @ c.to_4d() for c in corners]
+
+
+def _boxMayCover(clip: list, region: bpy.types.Region, mouse: Vector, sizes: tuple | None = None) -> bool:
+    """ False when no point inside the box, picked with the 'sizes' of _pickPoints, can cover the
+        mouse. Clip w is affine in the position, so over the box it is smallest at a corner,
+        where the discs are largest. Without 'sizes', the points cover _PICK_RADIUS_PX.
+    """
+    minW = min(c.w for c in clip)
+    if minW <= 1e-6:
+        # The box reaches behind the viewer, so its projection is unbounded.
+        return True
+
+    margin = float(_discRadius(minW, *sizes)) if sizes else _PICK_RADIUS_PX
+    points = [_toRegion(c, region) for c in clip]
+    return (min(p.x for p in points) - margin <= mouse.x <= max(p.x for p in points) + margin
+            and min(p.y for p in points) - margin <= mouse.y <= max(p.y for p in points) + margin)
+
+
+def _pickBoxEdges(corners: list, clip: list, edges, region: bpy.types.Region, mouse: Vector):
+    """ (clip w, model-space point) of the nearest point of the given bounding box edges under the
+        mouse, or None. 'corners' and 'clip' are as returned by _boxCorners, 'edges' are pairs of
+        corner indices as in _BBOX_EDGES.
+    """
+    best = None
+    for a, b in edges:
+        ca, cb = clip[a], clip[b]
+        if ca.w <= 1e-6 or cb.w <= 1e-6:
+            # The edge crosses the camera plane.
+            continue
+        pa, pb = _toRegion(ca, region), _toRegion(cb, region)
+        edge = pb - pa
+        lengthSq = edge.length_squared
+        s = 0.0 if lengthSq == 0.0 else min(max((mouse - pa).dot(edge) / lengthSq, 0.0), 1.0)
+        if (pa + s * edge - mouse).length > _PICK_RADIUS_PX:
+            continue
+        # The position s along the projected edge is at t along the edge in 3D.
+        t = s * ca.w / (s * ca.w + (1.0 - s) * cb.w)
+        w = ca.w + t * (cb.w - ca.w)
+        if best is None or w < best[0]:
+            best = (w, corners[a].lerp(corners[b], t))
+    return best
+
+
+def pickSplat(context: bpy.types.Context, mouse):
+    """ The Gaussian splat nearest to the viewer under the mouse, as (obj, world-space point), or
+        None. mouse is in region pixels. A splat is hit by its drawn preview: the points and the
+        bounding box edges, while they are shown. In the V-Ray viewport render, where the splat
+        itself is drawn, it is also hit by its preview points, each covering its share of the
+        model, whether the preview draws them or not.
+    """
+    space3d, region, rv3d = context.space_data, context.region, context.region_data
+    mouse = Vector(mouse)
+    projScale = rv3d.window_matrix[1][1]
+    rendered = _isRenderedByVRay(context, space3d)
+
+    def mayLoad(obj: bpy.types.Object) -> bool:
+        # Only the stored bounding box is known before loading.
+        if (bbox := _storedBBox(obj.vray.GeomGaussians)) is None:
+            return True
+        _corners, clip = _boxCorners(_gaussianTransform(obj), bbox, rv3d)
+        return _boxMayCover(clip, region, mouse)
+
+    best = None
+    for obj, filePath, data, transform in _previewedSplats(context, space3d, withDisabled=rendered,
+                                                           mayLoad=mayLoad):
+        if obj.hide_select:
             continue
 
-        total = data['coords'].shape[0]
-        count = total if previewType == _PREVIEW_UNLIMITED else min(gg.preview_point_count, total)
-        batch, spacing = _getPointsBatch(filePath, count)
-        if not batch:
-            continue
+        gg = obj.vray.GeomGaussians
+        corners, clip = _boxCorners(transform, data['bbox'], rv3d)
+        hits = []
+        if _boxDrawn(space3d, obj) and gg.preview_type != _PREVIEW_DISABLED:
+            edges = _BBOX_EDGES
+            if _backEdgesHidden(space3d):
+                viewer = _viewerInModel(transform, rv3d.view_matrix, rv3d.window_matrix)
+                edges, _backEdges = _splitBoxEdges(data['bbox'], viewer)
+            hits.append(_pickBoxEdges(corners, clip, edges, region, mouse))
 
-        worldSizeFactor, pixelSize = _computeSizeUniforms(obj, transform, spacing)
+        pickRendered = rendered and gg.affect_camera
+        if (_pointsDrawn(space3d, gg) or pickRendered) \
+                and (samples := _getPointSamples(filePath, _drawnPointCount(gg, data['coords'].shape[0]))):
+            coords, _colors, spacing = samples
+            if pickRendered:
+                sizes = (_footprintSizeFactor(transform, spacing, projScale, region.height), 0.0, math.inf)
+            else:
+                sizes = (*_computeSizeUniforms(obj, transform, spacing, projScale, region.height), _MAX_POINT_PIXELS)
+            # Projecting all the points is the expensive part, so it is left to the splats which
+            # can be under the mouse at all.
+            if _boxMayCover(clip, region, mouse, sizes):
+                hits.append(_pickPoints(coords, transform, rv3d, region, mouse, sizes))
 
-        prevDepthTest = gpu.state.depth_test_get()
-        gpu.state.depth_test_set('LESS_EQUAL')
-        gpu.state.program_point_size_set(True)   # honor gl_PointSize written by the shader
-        gpu.matrix.push()
-        gpu.matrix.multiply_matrix(transform)
-        pointShader.bind()
-        pointShader.uniform_float("worldSizeFactor", worldSizeFactor)
-        pointShader.uniform_float("pixelSize", pixelSize)
-        batch.draw(pointShader)
-        gpu.matrix.pop()
-        gpu.state.program_point_size_set(False)
-        gpu.state.depth_test_set(prevDepthTest)
+        for hit in hits:
+            if hit and (best is None or hit[0] < best[0]):
+                best = (hit[0], obj, transform @ hit[1])
+
+    return (best[1], best[2]) if best else None
 
 
 def widgetDrawPrimitiveCount(context: bpy.types.Context, layout: bpy.types.UILayout, propGroup, widgetAttr):
@@ -387,8 +700,7 @@ def widgetDrawPrimitiveCount(context: bpy.types.Context, layout: bpy.types.UILay
 
 
 def onSplatFileUpdate(propGroup, context, attrName):
-    """ JSON 'update' callback for GeomGaussians.file: regenerate the preview and resize the
-        splat's Empty to the new model's bounding box.
+    """ JSON 'update' callback for GeomGaussians.file: regenerate the preview.
 
         The file string itself is never animated: V-Ray resolves frame patterns (%04d / <frame>)
         in the path per-frame at render time (see GeomGaussians::readFromFile), driven by
@@ -397,43 +709,64 @@ def onSplatFileUpdate(propGroup, context, attrName):
     obj = propGroup.id_data
     if obj and obj.vray.isVRayGaussian:
         loadPreview(obj)
-
-
-def onPreviewTypeUpdate(propGroup, context, attrName):
-    """ JSON 'update' callback for preview_type: switch the Empty's display type to match the
-        new mode (bbox cube, except plain axes in 'Bounding Box' mode). The bbox-derived size
-        already stored on the Empty is preserved, so no reload is needed. The viewport redraw is
-        handled by the default selectedObjectTagUpdate that runs after this callback. """
-    obj = propGroup.id_data
-    if obj and obj.vray.isVRayGaussian:
-        obj.empty_display_type = _emptyDisplayTypeFor(propGroup.preview_type)
+        _pruneUnusedFiles()
 
 
 @bpy.app.handlers.persistent
 def _resetPreviewCache(_e):
-    global _splatObjectNames
     _previewData.clear()
+    _pointSamples.clear()
     _previewBatches.clear()
-    _splatObjectNames = None
+    _splatObjectNames.clear()
 
 
 @bpy.app.handlers.persistent
-def _onSceneUpdate(_scene, _depsgraph):
-    """ Invalidate the splat object cache on every scene change, so the draw handler picks up
-        added/removed/hidden objects on the next frame. Also prune cached preview data/batches
-        for files no longer referenced by any splat object (depsgraph does not report deletions,
-        so we reconcile against the live set). Cheap no-op until at least one splat has been
-        previewed.
+def _resetSplatObjects(*_args):
+    """ Undo and redo can bring back a deleted splat without a scene update. """
+    _splatObjectNames.clear()
+
+
+def _mayChangeSceneObjects(scene: bpy.types.Scene, depsgraph: bpy.types.Depsgraph) -> bool:
+    """ True for an update which may add, remove or re-link objects: these are reported as
+        updates of the scene, a view layer or a collection. The scene is also updated on a frame
+        change. Renames and edits of objects are not counted, _sceneSplats finds renamed and
+        deleted splats by itself.
     """
-    global _splatObjectNames
-    _splatObjectNames = None
-    if not _previewData and not _previewBatches:
+    global _lastFrame
+    frameChanged = scene.frame_current != _lastFrame
+    _lastFrame = scene.frame_current
+
+    for update in depsgraph.updates:
+        idBlock = update.id.original
+        if isinstance(idBlock, (bpy.types.ViewLayer, bpy.types.Collection)) \
+                or (isinstance(idBlock, bpy.types.Scene) and not frameChanged):
+            return True
+    return False
+
+
+def _pruneUnusedFiles():
+    """ Drop the cached preview data of the files no longer used by any splat. """
+    if not _previewData and not _pointSamples and not _previewBatches:
         return
     liveFiles = {getSplatFile(o) for o in bpy.data.objects if o.vray.isVRayGaussian}
     for filePath in [f for f in _previewData if f not in liveFiles]:
         del _previewData[filePath]
-    for key in [k for k in _previewBatches if k[0] not in liveFiles]:
-        del _previewBatches[key]
+    for cache in (_pointSamples, _previewBatches):
+        for key in [k for k in cache if k[0] not in liveFiles]:
+            del cache[key]
+
+
+@bpy.app.handlers.persistent
+def _onSceneUpdate(scene, depsgraph):
+    """ After an update which may add, remove or re-link objects, drop the cached splat objects,
+        so that the draw handler picks them up again, and prune the cached preview data. Deletions
+        are not reported by the depsgraph, so the caches are reconciled against the live objects.
+    """
+    if not _mayChangeSceneObjects(scene, depsgraph):
+        return
+
+    _splatObjectNames.clear()
+    _pruneUnusedFiles()
 
 
 def register():
@@ -442,6 +775,8 @@ def register():
         _drawHandler = bpy.types.SpaceView3D.draw_handler_add(drawSplatPreview, (), 'WINDOW', 'POST_VIEW')
     blender_utils.addEvent(bpy.app.handlers.load_pre, _resetPreviewCache)
     blender_utils.addEvent(bpy.app.handlers.depsgraph_update_post, _onSceneUpdate)
+    blender_utils.addEvent(bpy.app.handlers.undo_post, _resetSplatObjects)
+    blender_utils.addEvent(bpy.app.handlers.redo_post, _resetSplatObjects)
 
 
 def unregister():
@@ -451,3 +786,5 @@ def unregister():
         _drawHandler = None
     blender_utils.delEvent(bpy.app.handlers.load_pre, _resetPreviewCache)
     blender_utils.delEvent(bpy.app.handlers.depsgraph_update_post, _onSceneUpdate)
+    blender_utils.delEvent(bpy.app.handlers.undo_post, _resetSplatObjects)
+    blender_utils.delEvent(bpy.app.handlers.redo_post, _resetSplatObjects)

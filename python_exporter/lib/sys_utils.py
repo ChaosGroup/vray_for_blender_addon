@@ -178,8 +178,11 @@ def getPreviewBlend():
     return os.path.join(getExporterPath(), "preview", "preview.blend")
 
 
-def isGPUEngine(scene: bpy.types.Scene):
-    return scene.vray.Exporter.device_type in {'GPU'}
+def getCELimitedFeatureMsg():
+    """ Return a standard message to display when a feature
+        is disabled in the Community Edition of the product.
+    """
+    return "This feature is not supported in V-Ray for Blender - Community Edition"
 
 
 def getZmqServerFolder():
@@ -246,17 +249,6 @@ def getPlacementPreviewTexturePath():
     """
     return os.path.join(_getResourcesPath(), "placement_preview.png")
 
-def copyToClipboard(text):
-    if 'WINDIR' in os.environ:
-        # Full path rather than a bare name: starting the ZmqServer used to overwrite PATH in
-        # the Blender process, dropping System32 from it. Fixed now, so this is only defensive.
-        # TODO: handle all supported operating systems
-        sys32Path = f"{os.environ['WINDIR']}\\System32\\"
-        os.system(f"echo {text}|{sys32Path}\\clip.exe")
-    else:
-        debug.printWarning("Unable to locate the Windows directory needed for clip.exe," \
-                           " which is necessary to copy text to the clipboard.")
-
 def importFunction(functionPath: str, pluginModule = ''):
     """ Import function from a module.
 
@@ -303,7 +295,6 @@ class StartupConfig:
 
     @staticmethod
     def init():
-        from vray_blender.lib.blender_utils import getVRayPreferences
         if '--vray-debug-ui' in sys.argv:
             # Enables V-Ray specific UI with misc debug info and dev-time properties
             StartupConfig.debugUI = True

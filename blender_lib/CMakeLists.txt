@@ -26,12 +26,14 @@ if (APPLE)
 endif()
 
 if(PROJECT_IS_TOP_LEVEL)
-    set(BLENDER_VER      ""  CACHE STRING  "Blender version in format major.minor, e.g. 4.2")
+    set(BLENDER_VER      ""  CACHE STRING  "Blender version in format major.minor, e.g. 5.0")
     set(INSTALL_LOCAL    ON  CACHE BOOL    "Configure Install step")
     set(INSTALL_PREFIX   ""  CACHE PATH    "Path to the installation folder")
 endif()
 
-set(STABLE_ABI_PYTHON_ROOT "" CACHE PATH "Python root for the stable-ABI module. Empty means the AppsdkPython312 xpak.")
+set(STABLE_ABI_PYTHON_ROOT "" CACHE PATH "Python root for the stable-ABI module (Blender 5.1+): \
+3.12 on Linux/macOS, 3.12+ with libs/python3.lib on Windows. \
+Empty: full builds use the AppsdkPython312 xpak, OSS builds the Blender SDK python.")
 
 if (NOT BINTOOLS_PATH)
     set(BOOST_LIBDIR    "./boost"               CACHE PATH    "Path to Boost libs")
@@ -153,14 +155,7 @@ add_compile_definitions(
 )
 
 if (INSTALL_LOCAL)
-    if (WIN32)
-        if (BLENDER_VER VERSION_LESS "4.4" AND WITH_OSL)
-            set (COPY_LIBS
-                "${BLENDER_SDK_ROOT}/osl/bin/oslcomp.dll"
-                "${BLENDER_SDK_ROOT}/osl/bin/oslquery.dll"
-            )
-        endif()
-    else()
+    if (NOT WIN32)
         set(DLL_EXT "")
         if (APPLE)
             set(DLL_EXT ".dylib")
@@ -169,7 +164,7 @@ if (INSTALL_LOCAL)
         endif()
         # On linux we always want to copy osl libs, they might be loaded from system package
         # but OSL is version namespaced.
-        if (WITH_OSL AND (NOT APPLE OR (BLENDER_VER VERSION_LESS "4.4")))
+        if (WITH_OSL AND NOT APPLE)
             set (COPY_LIBS
                 "${BLENDER_SDK_ROOT}/osl/lib/liboslcomp${DLL_EXT}"
                 "${BLENDER_SDK_ROOT}/osl/lib/liboslquery${DLL_EXT}"
@@ -247,12 +242,6 @@ function (setup_blender_lib_target BLENDER_LIB_TARGET)
         list(APPEND LIB_WIN32 "version.lib")
 
         if (WITH_OSL)
-            if(BLENDER_VER STREQUAL "4.2" OR  BLENDER_VER STREQUAL "4.3")
-                # For these versions, the lib files for OSL are not matched with the dlls provided in the SDK. This manifest will force
-                # the correct versions to be loaded from the addon folder at runtime.
-                target_sources(${BLENDER_LIB_TARGET} PRIVATE ${CMAKE_CURRENT_LIST_DIR}/VRayBlenderLib.manifest)
-            endif()
-
             list(APPEND LIB_WIN32 "OpenImageIO_Util.lib")
             list(APPEND LIB_WIN32 "oslquery.lib" "oslcomp.lib")
         endif()
@@ -312,6 +301,7 @@ function (setup_blender_lib_target BLENDER_LIB_TARGET)
 
     if (INSTALL_LOCAL)
         install(TARGETS ${BLENDER_LIB_TARGET} LIBRARY DESTINATION ${INSTALL_PREFIX})
+        install_asan_runtime("${INSTALL_PREFIX}")
         install_split_debug_info(${BLENDER_LIB_TARGET} ${INSTALL_PREFIX})
         if (MSVC)
             # Install the PDB file
@@ -343,6 +333,7 @@ function(setup_nanobind_target PYTHON_VERSION STABLE_ABI)
         ${NANOBIND_LIBDIR}/src/trampoline.cpp
         ${NANOBIND_LIBDIR}/src/implicit.cpp
     )
+    enable_asan(${NANOBIND_TARGET})
     set_target_properties(${NANOBIND_TARGET} PROPERTIES POSITION_INDEPENDENT_CODE ON)
     if (NOT MSVC)
         target_compile_options(${NANOBIND_TARGET} PRIVATE -fno-strict-aliasing)
@@ -351,6 +342,8 @@ function(setup_nanobind_target PYTHON_VERSION STABLE_ABI)
     target_compile_features(${NANOBIND_TARGET} PRIVATE cxx_std_17)
 
     set_target_properties(${NANOBIND_TARGET} PROPERTIES CXX_VISIBILITY_PRESET hidden)
+
+    string(REPLACE "." "" PYTHON_VERSION_NO_DOT "${PYTHON_VERSION}")
 
     set(PYTHON_VERSION_INCLUDES "")
     if (STABLE_ABI)
@@ -366,9 +359,11 @@ function(setup_nanobind_target PYTHON_VERSION STABLE_ABI)
 		set(PYTHON_VERSION_INCLUDES python3.12)
 	endif()
     else()
+        # The Blender SDK names its python by version, following Blender's own build files:
+        # 'python/311', 'python/313', ... on Windows, and a single 'python' root with
+        # version-tagged includes ('include/python3.13') everywhere else.
         if (WIN32)
-            string(REPLACE "." "" VERSION_NO_DOT "${PYTHON_VERSION}")
-            set(PYTHON_PATH ${BLENDER_SDK_ROOT}/python/${VERSION_NO_DOT})
+            set(PYTHON_PATH ${BLENDER_SDK_ROOT}/python/${PYTHON_VERSION_NO_DOT})
         else()
             set(PYTHON_VERSION_INCLUDES python${PYTHON_VERSION})
             set(PYTHON_PATH ${BLENDER_SDK_ROOT}/python)
@@ -396,23 +391,19 @@ function(setup_nanobind_target PYTHON_VERSION STABLE_ABI)
         if (STABLE_ABI)
             target_link_libraries(${NANOBIND_TARGET} PUBLIC python3)
         else()
-            string(REPLACE "." "" VERSION_NO_DOT "${PYTHON_VERSION}")
-            target_link_libraries(${NANOBIND_TARGET} PUBLIC python${VERSION_NO_DOT})
+            target_link_libraries(${NANOBIND_TARGET} PUBLIC python${PYTHON_VERSION_NO_DOT})
         endif()
     endif()
 
     target_link_libraries(${NANOBIND_TARGET} PUBLIC tsl::robin_map)
 endfunction()
 
+# Determines the suffix to name the module with, e.g. '.cp311-win_amd64.pyd'. It encodes both
+# the interpreter version and the platform tag, so it is queried from the very python the module
+# is built against - PYTHON_PATH is the one setup_nanobind_target() resolved.
 function(set_lib_suffix VERSION STABLE_ABI PYTHON_PATH)
     if (STABLE_ABI)
-        set(PYTHON_EXECUTABLE ${X_PAK}/AppsdkPython312/python)
-    elseif(WIN32)
-        set(PYTHON_EXECUTABLE ${PYTHON_PATH}/bin/python)
-    else()
-	set(PYTHON_EXECUTABLE ${PYTHON_PATH}/bin/python${VERSION})
-    endif()
-    if (STABLE_ABI)
+        # A stable-ABI module carries no version tag, so there is nothing to query.
         if (WIN32)
             set(EXT_SUFFIX ".pyd")
         else()
@@ -420,8 +411,18 @@ function(set_lib_suffix VERSION STABLE_ABI PYTHON_PATH)
             # be .cpython3.11.so -> abi3.so -> .so, but add it just in case.
             set(EXT_SUFFIX ".abi3.so")
         endif()
+
+        set(EXT_SUFFIX ${EXT_SUFFIX} PARENT_SCOPE)
+        return()
     else()
+        if (WIN32)
+            set(PYTHON_EXECUTABLE "${PYTHON_PATH}/bin/python.exe")
+        else()
+            set(PYTHON_EXECUTABLE "${PYTHON_PATH}/bin/python${VERSION}")
+        endif()
+
         execute_process(
+            # -I: ignore PYTHONPATH/PYTHONHOME, which may point to the stdlib of another python version
             COMMAND "${PYTHON_EXECUTABLE}" "-I" "-c" "import sysconfig; print(sysconfig.get_config_var('EXT_SUFFIX'))"
             RESULT_VARIABLE SUFFIX_CMD_RET
             OUTPUT_VARIABLE EXT_SUFFIX
@@ -430,11 +431,11 @@ function(set_lib_suffix VERSION STABLE_ABI PYTHON_PATH)
 
         if(SUFFIX_CMD_RET AND NOT SUFFIX_CMD_RET EQUAL 0)
 		    # message(FATAL_ERROR "Python sysconfig query to find 'EXT_SUFFIX' property failed ${PYTHON_EXECUTABLE}!")
-            # Temporary workaround because of a problematic python in our Blender SDK MacOS xpak.
+            # Temporary workaround because python binary is not marked as executable in our Blender SDK MacOS xpak.
             set(EXT_SUFFIX ".so")
         endif()
     endif()
-
+    
     set(EXT_SUFFIX ${EXT_SUFFIX} PARENT_SCOPE)
 endfunction()
 
@@ -452,6 +453,7 @@ function (add_python_module VERSION)
     setup_nanobind_target(${VERSION} ${ARG_STABLE_ABI})
 
     add_library(${BLENDER_LIB_TARGET} MODULE "${SOURCES};${HEADERS}")
+    enable_asan(${BLENDER_LIB_TARGET})
     # Ensure the output names are the same, we set a suffix later.
     set_target_properties(${BLENDER_LIB_TARGET} PROPERTIES OUTPUT_NAME "VRayBlenderLib")
 
@@ -477,9 +479,10 @@ function (add_python_module VERSION)
 endfunction()
 
 if (BLENDER_VER VERSION_GREATER_EQUAL "5.1")
-    # Blender 5.1 uses python 3.13, for our full builds use 3.12 with STABLE_ABI, for open source
-    # for now just go with 3.13 and expect users to download 3.13 python from Blender's libs.
-    if (FULL_BUILD)
+    # Blender 5.1 uses python 3.13. Full builds, and open source builds given a python in
+    # STABLE_ABI_PYTHON_ROOT, build a single 3.12 stable-ABI module, which loads in any python
+    # 3.12+. Other open source builds use the 3.13 python from the Blender SDK.
+    if (FULL_BUILD OR STABLE_ABI_PYTHON_ROOT)
         add_python_module(3.12 STABLE_ABI)
         set(STARTUP_PROJECT "VRayBlenderLib-3.12-stable")
     else()
@@ -495,6 +498,11 @@ elseif(UNIX AND NOT APPLE)
 else()
     set(STARTUP_PROJECT "VRayBlenderLib-3.11")
     add_python_module(3.11)
+endif()
+
+if (BLENDER_VER VERSION_LESS "5.1" AND STABLE_ABI_PYTHON_ROOT AND NOT FULL_BUILD)
+    message(STATUS "STABLE_ABI_PYTHON_ROOT is ignored - open source builds for Blender "
+                   "${BLENDER_VER} use the python from the Blender SDK")
 endif()
 
 

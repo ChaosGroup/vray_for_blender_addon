@@ -1,6 +1,6 @@
 
 {
-    "Desciption" : "RenderChannelMultiMatte",
+    "Description" : "RenderChannelMultiMatte",
     "ID" : "RenderChannelMultiMatte",
     "Name" : "Render Channel Multi Matte",
     "Parameters" : 

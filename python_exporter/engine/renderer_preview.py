@@ -13,7 +13,7 @@ from vray_blender.engine.renderer_prod_base import VRayRendererProdBase
 from vray_blender import debug
 from vray_blender.lib.blender_utils import getVRayPreferences
 from vray_blender.lib.common_settings import CommonSettings, collectExportSceneSettings
-from vray_blender.lib.defs import ExporterContext, NodeContext, PluginDesc, ExporterType, ProdRenderMode
+from vray_blender.lib.defs import ExporterContext, NodeContext, PluginDesc, ExporterType
 from vray_blender.lib.names import Names, syncUniqueNamesForPreview
 from vray_blender.lib.plugin_utils import updateValue
 from vray_blender.lib.export_utils import exportPlugin

@@ -10,7 +10,7 @@ import bpy
 
 import vray_blender.nodes.curves_node as cn
 from vray_blender.exporting import node_export as commonNodesExport
-from vray_blender.exporting.tools import FarNodeLink, getFarNodeLink, getInputSocketByAttr, getLinkedFromSocket
+from vray_blender.exporting.tools import getFarNodeLink, getInputSocketByAttr, getLinkedFromSocket
 from vray_blender.lib import plugin_utils
 from vray_blender.lib.defs import NodeContext, PluginDesc
 from vray_blender.lib.draw_utils import getAttrLabel
@@ -93,12 +93,16 @@ def nodeInsertLink(link: bpy.types.NodeLink):
         fromNode = getLinkedFromSocket(toSock).node
         toNode = toSock.node
 
+        amountAttr = attrName.replace('_type', '_amount')
         if fromNode.bl_idname in normal_map_textures:
             # Set 'explicit' type to indicate that the connected texture is a normal map
             setattr(toNode.BRDFToonMtl, attrName, '6')
+            # The strength comes from the normal map node (see BRDFVRayMtl.nodeInsertLink)
+            setattr(toNode.BRDFToonMtl, amountAttr, 1.0)
         elif getattr(toNode.BRDFToonMtl, attrName) == '6':
-            # Set default bump type
+            # Set default bump type and amount
             setattr(toNode.BRDFToonMtl, attrName, '0')
+            toNode.BRDFToonMtl.property_unset(amountAttr)
 
 
 def nodeInit(node: bpy.types.Node):
@@ -230,10 +234,7 @@ def exportTreeNode(nodeCtx: NodeContext):
             if sock.bl_idname == VRaySocketColorRamp.bl_idname:
                 assert(sock.vray_attr in {"diffuse_ramp", "specular_ramp"})
 
-                if sock.vray_attr == "diffuse_ramp":
-                    currRamp = diffuse_ramp
-                elif sock.vray_attr == "specular_ramp":
-                    currRamp = specular_ramp
+                currRamp = diffuse_ramp if sock.vray_attr == "diffuse_ramp" else specular_ramp
 
                 originNode = nodeLink.from_node
                 with nodeCtx.pushGroupPath(nodeLink.groupPath):

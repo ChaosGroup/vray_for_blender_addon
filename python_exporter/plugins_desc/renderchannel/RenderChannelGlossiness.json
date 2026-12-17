@@ -1,6 +1,6 @@
 
 {
-    "Desciption" : "RenderChannelGlossiness",
+    "Description" : "RenderChannelGlossiness",
     "ID" : "RenderChannelGlossiness",
     "Name" : "Render Channel Glossiness",
     "Parameters" : 

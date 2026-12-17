@@ -64,7 +64,8 @@ class TemplateSingleObjectSelect(common.VRayUITemplate):
             return
 
         attrName = widgetAttr['name']
-        panel = layout
+        # A column of its own, so that the widgets drawn after this one keep their decorators.
+        panel = layout.column()
         panel.use_property_decorate = False # Animation not supported for object lists
         label = widgetAttr.get('label', getPluginAttr(pluginModule, attrName))
         collectionName = self.getTemplateAttr('collection', '')
@@ -73,10 +74,12 @@ class TemplateSingleObjectSelect(common.VRayUITemplate):
         row = panel.row(align=True)
         row.prop_search( self, "boundPropObj", data, prop, text=label)
 
-        # Toggle buttons showing the selected object in the viewport. Imported here because the
-        # module is only needed while drawing, i.e. never in background mode.
-        from vray_blender.ui.highlight_objects import drawHighlightButtons
-        drawHighlightButtons(row, self, enabled=(self.boundPropObj is not None), label='')
+        # Toggle buttons showing the selected object in the viewport, unless the widget turns them off
+        # with "highlight": false. Imported here because the module is only needed while drawing, i.e.
+        # never in background mode.
+        if widgetAttr.get('highlight', True):
+            from vray_blender.ui.highlight_objects import drawHighlightButtons
+            drawHighlightButtons(row, self, enabled=(self.boundPropObj is not None), label='')
 
 
     def getSelectorObjects(self, context: bpy.types.Context):

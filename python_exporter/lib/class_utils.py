@@ -70,7 +70,6 @@ def registerPluginPropertyGroup(dataPointer: bpy.types.Node | bpy.types.Property
     # to an entity at this time 
     if dataPointer:
         dataPointer.__annotations__[propGroupName] = bpy.props.PointerProperty(
-            attr        = propGroupName,
             name        = propGroupName,
             type        = dynPropGroup,
             description = pluginModule.DESC
@@ -104,12 +103,14 @@ def setVRayCompatibility(uiClass, makeVRayCompatible: bool):
 
         @param uiClass - a Blender UI class that has a COMPAT_ENGINES member
     """
+    from vray_blender.lib.engine_utils import VRAY_RENDER_ENGINE
+
     assert hasattr(uiClass, 'COMPAT_ENGINES'), "Blender class does not support compatibility polling"
     
     if makeVRayCompatible:
-        uiClass.COMPAT_ENGINES.add('VRAY_RENDER_RT')
+        uiClass.COMPAT_ENGINES.add(VRAY_RENDER_ENGINE)
     else:
-        uiClass.COMPAT_ENGINES.remove('VRAY_RENDER_RT')
+        uiClass.COMPAT_ENGINES.remove(VRAY_RENDER_ENGINE)
 
 
 def registerClass(regClass):

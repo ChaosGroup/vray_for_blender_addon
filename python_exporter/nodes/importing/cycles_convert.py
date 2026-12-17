@@ -6,19 +6,28 @@
 
 import bpy
 
+from vray_blender.exporting.tools import getInputSocketByAttr
 from vray_blender.nodes.tools import deselectNodes, arrangeImportedTree, isVrayNode
 from vray_blender.nodes.group.utils import (isGroupNodesEnabled, VRAY_GROUP_TREE_TYPE,
                                             NON_GROUPABLE_NODE_TYPES)
 from vray_blender.nodes.group.operators import makeGroupFromNodes
 from vray_blender.nodes import utils as NodeUtils
+from vray_blender.lib import lib_utils
 from vray_blender.lib.names import syncObjectUniqueName
 from vray_blender.vray_tools.import_common import getPluginByName
 from vray_blender.nodes.importing.engine import (
     ImportContext,
+    createLinkedNode,
     createNode,
     fixPluginParams,
+    getPluginFromLink,
     pluginAttrsToPropGroup,
 )
+
+
+def _pluginLink(plugin) -> str:
+    """ An exported AttrPlugin as the "name" / "name::output" reference the import engine reads. """
+    return f"{plugin.name}::{plugin.output}" if plugin.output else plugin.name
 
 
 def _conversionNodeContext(rootObj, ntree: bpy.types.NodeTree, trackerName: str):
@@ -29,7 +38,7 @@ def _conversionNodeContext(rootObj, ntree: bpy.types.NodeTree, trackerName: str)
         engine, so nothing is tracked or timed and references come out as strings, not AttrPlugin objects. """
     from vray_blender.exporting.plugin_tracker import FakeScopedNodeTracker, FakeObjTracker
     from vray_blender.exporting.tools import FakeTimeStats
-    from vray_blender.lib.defs import AttrPlugin, ExporterContext, NodeContext, PluginDesc, RendererMode
+    from vray_blender.lib.defs import AColor, AttrPlugin, ExporterContext, NodeContext, PluginDesc, RendererMode
     from vray_blender.engine import NODE_TRACKERS, OBJ_TRACKERS
 
     exporterContext = ExporterContext()
@@ -37,16 +46,21 @@ def _conversionNodeContext(rootObj, ntree: bpy.types.NodeTree, trackerName: str)
     exporterContext.objTrackers  = {t: FakeObjTracker() for t in OBJ_TRACKERS}
     exporterContext.nodeTrackers = {t: FakeScopedNodeTracker() for t in NODE_TRACKERS}
     exporterContext.ctx          = bpy.context
+    # As last evaluated. evaluated_depsgraph_get() would re-evaluate it after every converted tree, and only
+    # mesh data, which conversion does not change, is read from it.
+    exporterContext.dg           = bpy.context.view_layer.depsgraph
     exporterContext.fullExport   = True
     exporterContext.ts           = FakeTimeStats()
 
     vrsceneDict = []
 
     def collect(nodeCtx: NodeContext, pluginDesc: PluginDesc):
-        # The import engine reads a reference as a "name" / "name::output" string.
+        # The import engine reads a reference as a "name" / "name::output" string, and a colour as a list.
         for key, value in pluginDesc.attrs.items():
             if isinstance(value, AttrPlugin):
-                pluginDesc.attrs[key] = f"{value.name}::{value.output}" if value.output else value.name
+                pluginDesc.attrs[key] = _pluginLink(value)
+            elif isinstance(value, AColor):
+                pluginDesc.attrs[key] = list(value.channels)
             elif isinstance(value, list) and all(isinstance(item, AttrPlugin) for item in value):
                 pluginDesc.attrs[key] = [plugin.name for plugin in value]
 
@@ -72,7 +86,8 @@ def _conversionNodeContext(rootObj, ntree: bpy.types.NodeTree, trackerName: str)
 
 
 def convertMaterial(material: bpy.types.Material, operator: bpy.types.Operator):
-    from vray_blender.exporting.mtl_export import MtlExporter
+    from vray_blender.exporting.mtl_export import MtlExporter, hasVolumeLink
+    from vray_blender.exporting.volume_export import convertCyclesVolumeShader, getGasDomain
     from vray_blender.lib.defs import NodeContext
 
     syncObjectUniqueName(material, reset=False)
@@ -94,9 +109,28 @@ def convertMaterial(material: bpy.types.Material, operator: bpy.types.Operator):
                 msg += '\n\t ' + err
             operator.report({ 'WARNING' }, msg)
 
+    # Generated coordinates are normalized over the texture space of a mesh, so bake the one of the first
+    # object using the material.
+    firstUser = next((obj for obj in bpy.context.scene.objects
+                      if any(slot.material == material for slot in obj.material_slots)), None)
     mtlExporter = MtlExporter(nodeCtx.exporterCtx)
-    exportedMaterial, _ = mtlExporter.exportMtl(material, nodeCtx)
-    if not exportedMaterial:
+    with nodeCtx.exporterCtx.objectContext.push(firstUser):
+        exportedMaterial, _ = mtlExporter.exportMtl(material, nodeCtx)
+
+    # The grids and bounds of a volume come from its object, so convert the volume for the first one
+    volumeShader = None
+    cyclesOutput = NodeUtils.getOutputNode(material.node_tree, 'SHADER')
+    isVolumeUser = firstUser and ((firstUser.type == 'VOLUME') or getGasDomain(firstUser))
+    hasVolume = cyclesOutput and hasVolumeLink(cyclesOutput)
+    if isVolumeUser and hasVolume:
+        volumeObj = firstUser.evaluated_get(nodeCtx.exporterCtx.dg)
+        with nodeCtx.exporterCtx.objectContext.push(volumeObj):
+            volumeShader = convertCyclesVolumeShader(nodeCtx, volumeObj, cyclesOutput)
+    elif hasVolume:
+        operator.report({'WARNING'}, f"The volume of '{material.name}' was not converted. "
+                                     "V-Ray renders volumes only on Volume objects and smoke domains.")
+
+    if not (exportedMaterial or volumeShader):
         reportErrors()
         return
 
@@ -104,9 +138,10 @@ def convertMaterial(material: bpy.types.Material, operator: bpy.types.Operator):
     material.vray.is_vray_class = True
     material.node_tree.vray.tree_type = 'MATERIAL'
 
-    with NodeUtils.DisableAutoConnect():
+    # The tree is built from the exporter's own output, so its links need no validation or handlers.
+    with NodeUtils.DisableAutoConnect(skipLinkHandling=True):
         importContext = ImportContext(material.node_tree, vrsceneDict, isConversion=True)
-        _convertMaterialFromDict(importContext)
+        _convertMaterialFromDict(importContext, volumeShader.name if volumeShader else None)
         _applyConvertedMtlWrapper(material, vrsceneDict)
 
     syncObjectUniqueName(material, reset=False)
@@ -182,45 +217,172 @@ def convertWorld(world: bpy.types.World, operator: bpy.types.Operator = None):
     return True
 
 
-def convertLight(light: bpy.types.Light):
+def convertLight(light: bpy.types.Light, operator: bpy.types.Operator = None):
     """ Convert a native Blender light to a V-Ray light.
 
         Mirrors convertMaterial's export->import flow. The light is first 'exported' to a V-Ray light plugin
-        description, which is then 'imported' onto the light's V-Ray property group.
-
-        A textured Emission collapses to a constant for now. Wiring one onto color_tex instead will need the
-        node building here.
+        description, which is then 'imported' onto the light. A light with a Cycles node tree gets a V-Ray light
+        node in that tree, with the textured Emission branches converted to V-Ray nodes linked into it. Any other
+        light only has its active V-Ray property group filled in. That includes a light which already has a V-Ray
+        light node, so the node and whatever is linked into it are kept.
 
         Returns True if the light was converted, False if skipped (already a V-Ray light or an
         unsupported light type).
     """
-    from vray_blender.exporting.light_convert import exportBlenderLight
-    from vray_blender.lib import lib_utils
+    from vray_blender.exporting.light_convert import getCyclesLightOutput
 
     # Skip lights that have already been converted to a V-Ray type.
-    if light.vray.light_type != 'BLENDER':
+    if light.vray.light_type != 'BLENDER' or light.type not in lib_utils.BlenderToVrayLightType:
         return False
 
-    pluginDesc = exportBlenderLight(light)
-    if pluginDesc is None:
-        return False
-
-    # Switch the light to the matching explicit V-Ray type, then apply the converted attributes
-    # to the active light property group (the legacy group on Blender 4.2-4.5, or the light
-    # node's group on 5.1+ - getLightPropGroup picks the correct one).
-    light.vray.light_type = lib_utils.BlenderToVrayLightType[light.type]
-
-    pluginType = pluginDesc['ID']
-    propGroup  = lib_utils.getLightPropGroup(light, pluginType)
-    # Apply the converted attributes as a programmatic (non-user) change: 'units' carries an
-    # already-converted 'intensity', so the units update callback must not rescale it.
-    with NodeUtils.DisableAutoConnect():
-        pluginAttrsToPropGroup(pluginDesc, propGroup, pluginType)
+    if getCyclesLightOutput(light) and not NodeUtils.getLightOutputNode(light.node_tree):
+        _convertLightNodeTree(light, operator)
+    else:
+        _convertLightProps(light)
 
     return True
 
 
-def _convertMaterialFromDict(importContext: ImportContext):
+# Cycles ray visibility and the V-Ray object property that hides the object from the same rays.
+_RAY_VISIBILITY_PROPS = (
+    ('visible_camera',       'camera_visibility'),
+    ('visible_glossy',       'reflections_visibility'),
+    ('visible_transmission', 'refractions_visibility'),
+)
+
+
+def convertObjectVisibility(objects: list[bpy.types.Object], lights: list[bpy.types.Object],
+                            operator: bpy.types.Operator = None) -> int:
+    """ Carry the Cycles ray visibility of 'objects' over to V-Ray.
+
+        Camera, glossy and transmission visibility go to the object's V-Ray visibility properties.
+        Shadow visibility goes to the shadow exclusion list of each of 'lights' instead of
+        shadows_visibility, which in V-Ray also hides the object from GI. Diffuse and volume
+        visibility have no V-Ray equivalent. Linked objects and lights cannot be changed.
+
+        Returns the number of objects converted.
+    """
+    warnings = []
+    converted = set()
+
+    editable = [o for o in objects if o.library is None]
+    if len(editable) != len(objects):
+        warnings.append(f"{len(objects) - len(editable)} linked object(s) skipped")
+
+    for obj in editable:
+        hidden = [vrayAttr for cyclesAttr, vrayAttr in _RAY_VISIBILITY_PROPS if not getattr(obj, cyclesAttr)]
+        if hidden:
+            props = obj.vray.VRayObjectProperties
+            # Every assignment of True adds another Visibility Properties node.
+            if not props.use_visibility:
+                props.use_visibility = True
+            for vrayAttr in hidden:
+                setattr(props, vrayAttr, False)
+            converted.add(obj.name)
+
+    noShadow = [o for o in editable if not o.visible_shadow]
+    if noShadow:
+        for light in {o.data for o in lights}:
+            vrayLight = light.vray
+            if light.library is not None:
+                warnings.append(f"light '{light.name}' is linked, its shadows are not excluded")
+                continue
+            if vrayLight.include_exclude == '0':
+                vrayLight.include_exclude = '1'  # Exclude
+            elif vrayLight.include_exclude != '1':
+                warnings.append(f"light '{light.name}' already has an include list, its shadows are not excluded")
+                continue
+            items = vrayLight.objectList.selectedItems
+            for obj in noShadow:
+                if obj.name not in items:
+                    vrayLight.objectList.addListItem(bpy.context, obj)
+                    items[obj.name].illumination = False
+                items[obj.name].shadows = True
+        converted.update(o.name for o in noShadow)
+
+    for cyclesAttr, label in (('visible_diffuse', "diffuse"), ('visible_volume_scatter', "volume scatter")):
+        if count := sum(1 for o in editable if not getattr(o, cyclesAttr)):
+            warnings.append(f"{count} object(s) hidden from {label} rays: V-Ray has no equivalent")
+
+    if warnings and operator is not None:
+        operator.report({'WARNING'}, "Converting object properties:\n\t" + "\n\t".join(warnings))
+
+    return len(converted)
+
+
+def _convertLightProps(light: bpy.types.Light):
+    """ Convert a native light onto its active V-Ray property group: the legacy group, or its V-Ray light node's
+        group if it has one (getLightPropGroup picks the correct one). """
+    from vray_blender.exporting.light_convert import exportBlenderLight
+
+    pluginDesc = exportBlenderLight(light)
+    light.vray.light_type = lib_utils.BlenderToVrayLightType[light.type]
+    _applyConvertedLightAttrs(pluginDesc, lib_utils.getLightPropGroup(light, pluginDesc['ID']))
+
+
+def _applyConvertedLightAttrs(pluginDesc: dict, propGroup):
+    # 'units' carries an already-converted 'intensity', so its update callback must not rescale it.
+    with NodeUtils.DisableAutoConnect():
+        pluginAttrsToPropGroup(pluginDesc, propGroup, pluginDesc['ID'])
+
+
+def _convertLightNodeTree(light: bpy.types.Light, operator: bpy.types.Operator):
+    """ Convert a native light with a Cycles node tree into a V-Ray light node tree. """
+    from vray_blender.exporting.light_convert import exportBlenderLight
+    from vray_blender.lib.defs import NodeContext
+    from vray_blender.nodes.tools import selectOnlyNode
+    from vray_blender.nodes.tree_defaults import addLightNodeTree
+
+    syncObjectUniqueName(light, reset=False)
+    syncObjectUniqueName(light.original, reset=False)
+
+    nodeCtx, vrsceneDict = _conversionNodeContext(light, light.node_tree, 'LIGHT')
+    with nodeCtx:
+        pluginDesc = exportBlenderLight(light, nodeCtx)
+
+    if (errors := NodeContext.getErrors()) and operator is not None:
+        operator.report({'WARNING'}, f"Converting light '{light.name}':\n\t" + "\n\t".join(sorted(errors)))
+
+    light.vray.light_type = lib_utils.BlenderToVrayLightType[light.type]
+
+    # The Cycles nodes stay, as in a converted material. Any V-Ray node already in the tree goes.
+    ntree = light.node_tree
+    _removeVRayNodes(ntree)
+    addLightNodeTree(light)
+    lightNode = NodeUtils.getLightOutputNode(ntree)
+    _applyConvertedLightAttrs(pluginDesc, getattr(lightNode, pluginDesc['ID']))
+
+    with NodeUtils.DisableAutoConnect():
+        deselectNodes(ntree)
+        importContext = ImportContext(ntree, vrsceneDict, isConversion=True)
+        fixPluginParams(importContext.vrsceneDict, forceDefaultUVChannel=True)
+
+        for attrName, (plugin, label) in pluginDesc['Links'].items():
+            texPlugin, outputName = getPluginFromLink(importContext, _pluginLink(plugin))
+            # Looked up by attribute: the light nodes also have a hidden socket named "Color".
+            sock = getInputSocketByAttr(lightNode, attrName)
+            if texPlugin is None or sock is None:
+                continue
+
+            createLinkedNode(importContext, sock, outputName, texPlugin)
+            # The light node's own field for this value no longer applies, so name the node that holds it now.
+            if label and sock.is_linked:
+                sock.links[0].from_node.label = label
+
+        if isGroupNodesEnabled():
+            _regroupConvertedTree(importContext)
+            arrangeImportedTree(ntree, lightNode, appendLeft=True, recurse=True)
+        else:
+            arrangeImportedTree(ntree, lightNode, appendLeft=True)
+
+    # Keeps the light node's animation channels visible, as addLightNodeTree does.
+    selectOnlyNode(ntree, lightNode)
+
+    syncObjectUniqueName(light, reset=False)
+    syncObjectUniqueName(light.original, reset=False)
+
+
+def _convertMaterialFromDict(importContext: ImportContext, volumeShaderName: str = None):
     fixPluginParams(importContext.vrsceneDict, forceDefaultUVChannel=True)
     deselectNodes(importContext.nodeTree)
 
@@ -228,15 +390,18 @@ def _convertMaterialFromDict(importContext: ImportContext):
     for pluginDesc in importContext.vrsceneDict:
         if pluginDesc['ID']=='MtlSingleBRDF':
             endNodePluginDesc = pluginDesc
-    if endNodePluginDesc is None:
+    if (endNodePluginDesc is None) and (volumeShaderName is None):
         return
 
-    brdfName = endNodePluginDesc['Attributes']['brdf']
-    matPlugin = getPluginByName(importContext.vrsceneDict, brdfName)
-    mtlNode = createNode(importContext, matPlugin)
-
     outputNode = importContext.nodeTree.nodes.new('VRayNodeOutputMaterial')
-    importContext.nodeTree.links.new(mtlNode.outputs['BRDF'], outputNode.inputs['Material'])
+    if endNodePluginDesc is not None:
+        brdfName = endNodePluginDesc['Attributes']['brdf']
+        matPlugin = getPluginByName(importContext.vrsceneDict, brdfName)
+        mtlNode = createNode(importContext, matPlugin)
+        importContext.nodeTree.links.new(mtlNode.outputs['BRDF'], outputNode.inputs['Material'])
+    if volumeShaderName is not None:
+        volumeNode = createNode(importContext, getPluginByName(importContext.vrsceneDict, volumeShaderName))
+        importContext.nodeTree.links.new(volumeNode.outputs['Volume'], outputNode.inputs['Volume'])
 
     # When group nodes are enabled, rebuild the Cycles node groups as V-Ray groups
     # before laying out the tree, then lay out the top tree and every inner group tree.

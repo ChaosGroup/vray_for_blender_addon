@@ -31,6 +31,7 @@ from vray_blender.ui.icons import getIcon
 _LIGHT_ICON = {
     'LightRectangle':  'LIGHT_RECT',
     'LightSphere':     'LIGHT_SPHERE',
+    'LightCylinder':   'LIGHT_CYLINDER',
     'LightDome':       'LIGHT_DOME',
     'LightMesh':       'LIGHT_MESH',
     'LightIES':        'LIGHT_IES',
@@ -99,6 +100,12 @@ def _resolveGeometry(obj: bpy.types.Object):
             node = outputNode
             propGroup = outputNode.VRayDecal
         return NPanelDesc('VRAY_DECAL', 'VRayDecal', propGroup, node, 'OBJECT', 'VRAY_PT_VRayDecal')
+
+    if obj.type == 'MESH' and vray.isVRayEnmesh and features.isEnabled(Feature.ENMESH):
+        # An enmesh has no node tree of its own - nodeTreeType is left empty to hide the
+        # "Open in Node Editor" button.
+        return NPanelDesc('VRAY_ENMESH', 'GeomEnmesh', obj.data.vray.GeomEnmesh,
+                          None, '', 'VRAY_PT_GeomEnmesh')
 
     if vray.isVRayFur:
         propGroup = obj.data.vray.GeomHair
@@ -287,6 +294,8 @@ def getRegClasses():
 
 def register():
     from vray_blender.lib.class_utils import registerClass
+    # Icon of the compact sidebar tab (Blender 5.2+), the icons are loaded only at registration.
+    VRAY_PT_npanel.bl_icon_value = getIcon('VRAY_LOGO')
     for regClass in getRegClasses():
         registerClass(regClass)
 

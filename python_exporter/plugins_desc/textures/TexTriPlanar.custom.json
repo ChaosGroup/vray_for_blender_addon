@@ -122,7 +122,7 @@
                     {
                         "name": "random_user_attribute",
                         "active": {
-                            "cond": "::random_texture_offset=1;::random_texture_rotation=1;::random_axis=1;::random_frame_rotation=1,::random_mode=4"
+                            "cond": "::random_mode=4,(::random_texture_offset=1;::random_texture_rotation=1;::random_axis=1;::random_frame_rotation=1)"
                         }
                     }
                 ]

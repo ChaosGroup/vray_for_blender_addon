@@ -272,12 +272,12 @@ GPENCIL_USD_DEPTH_CHANNEL_TYPE = 300
 
 def greasePencilDepthChannelType(scene) -> int:
     """ The channel _exportGreasePencilDepthChannel exports: RenderChannelUsdDepth, or Z-depth on GPU. """
-    from vray_blender.lib.sys_utils import isGPUEngine
+    from vray_blender.lib.engine_utils import isGPUEngine
     return GPENCIL_DEPTH_CHANNEL_TYPE if isGPUEngine(scene) else GPENCIL_USD_DEPTH_CHANNEL_TYPE
 
 
 def needsGreasePencilDepthPass(scene) -> bool:
     """ True when the Depth pass must be rendered. Registration and filling must agree. """
-    if not scene.vray.Exporter.image_to_blender:
+    if not scene.vray.Exporter.imageToBlender():
         return False
     return any(ob.type == 'GREASEPENCIL' for ob in scene.objects)

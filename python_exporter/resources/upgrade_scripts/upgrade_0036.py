@@ -5,7 +5,6 @@
 import bpy
 import os
 
-from vray_blender.lib.blender_utils import updateShadowAttr
 from vray_blender.plugins.material.MtlVRmat import _getMaterialNamesFromMtlFile
 from vray_blender.utils.upgrade_scene import sceneNeedsUpgrade, scopedForUpgrade
 

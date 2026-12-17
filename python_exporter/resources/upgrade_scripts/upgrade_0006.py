@@ -7,7 +7,7 @@ from vray_blender.lib.mixin import VRayNodeBase
 
 
 # The Vector properties of the previous versions of the transform nodes have been removed.
-# When updating, retrieve their values (if they are set) from the old node’s bpy_struct.
+# When updating, retrieve their values (if they are set) from the old node's bpy_struct.
 def _getVectorPropFromBpyStruct(oldNode: VRayNodeBase, key: str, defaultValue=(0.0, 0.0, 0.0)):
      try:
           return oldNode[key]

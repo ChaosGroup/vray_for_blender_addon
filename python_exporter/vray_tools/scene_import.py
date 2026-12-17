@@ -42,8 +42,9 @@ from vray_blender.plugins import PLUGINS, findPluginModule
 from vray_blender.plugins.geometry.VRayDecal import createDecalObject, generateDecalPreviewMesh
 from vray_blender.plugins.settings.SettingsImageSampler import _maxSubdivsGPUToSamplesLimit, _minSubdivsToRaysPerPixel
 from vray_blender.utils import splat_preview
-from vray_blender.vray_tools import import_common, instancer_import
-from vray_blender.vray_tools.import_common import refName as _refName, sceneName as _sceneName
+from vray_blender.vray_tools import enmesh_import, import_common, instancer_import, scatter_import
+from vray_blender.vray_tools.import_common import refName as _refName, sceneName as _sceneName, \
+                                                 scenePathKey as _scenePathKey
 from vray_blender.vray_tools.vray_proxy import loadVRayScenePreviewMesh
 from vray_blender.vray_tools.vrscene_import import normalizeUnits
 
@@ -96,6 +97,7 @@ _PHOTOMETRIC_ATTRS = {
     'LightRectangle': ('intensity', True),
     'LightOmni': ('intensity', True),
     'LightSphere': ('intensity', True),
+    'LightCylinder': ('intensity', True),
     'LightSpot': ('intensity', True),
     'LightMesh': ('intensity', True),
     'LightIES': ('power', False),
@@ -196,6 +198,7 @@ class _RollbackLedger:
             (bpy.types.World, bpy.data.worlds),
             (bpy.types.PointCloud, bpy.data.pointclouds),
             (bpy.types.Curves, bpy.data.hair_curves),
+            (bpy.types.Curve, bpy.data.curves),
             (bpy.types.NodeTree, bpy.data.node_groups),
             (bpy.types.Collection, bpy.data.collections),
             (bpy.types.Image, bpy.data.images),
@@ -279,6 +282,8 @@ class SceneImporter:
         # Registries resolving object-referencing attrs (TexDistance.objects, LightMesh.geometry).
         self.objectByNodePlugin: dict[str, bpy.types.Object] = {}   # Node plugin name -> object
         self.objectByGeomPlugin: dict[str, bpy.types.Object] = {}   # geometry plugin name -> object
+        # LightMesh plugin name -> its emitter object, the light's gizmo (a Chaos Scatter model).
+        self.meshLightEmitters: dict[str, bpy.types.Object] = {}
 
         # scene_name path (element [1], "scene/" stripped) -> object (see _buildHierarchy).
         self.objectsByPath: dict[str, bpy.types.Object] = {}
@@ -298,7 +303,8 @@ class SceneImporter:
         # LightSelect channel plugin name -> the light_select_mode implied by the light attribute.
         self.selectModeByChannelPlugin: dict[str, str] = {}
 
-        # Built on demand by _nodeOwnersByGeometry, once per import.
+        # Built on demand by _nodesByGeometry and _nodeOwnersByGeometry, once per import.
+        self._geometryNodes: dict[str, list[dict]] | None = None
         self._nodeOwners: dict | None = None
 
         # --- pending work resolved in later phases ---
@@ -307,6 +313,13 @@ class SceneImporter:
 
         # Reflect/refract exclude lists, resolved after all objects exist.
         self.pendingObjectSelectors: list = []
+
+        # (Node, GeomEnmesh) pairs, imported once every other Node object exists (see enmesh_import).
+        self.pendingEnmeshes: list = []
+        # The GeomInstancers placing only GeomEnmesh Nodes, which enmesh_import imports or skips.
+        self.enmeshInstancers: set[str] = set()
+        # (enmesh, Node of the GeomInstancer it tiles over), linked once the instancer phase made its point cloud.
+        self.pendingEnmeshSources: list = []
 
         # --- rollback + instancer state ---
         self.ledger = _RollbackLedger()
@@ -323,6 +336,13 @@ class SceneImporter:
         self.instancerMovedSources: set[str] = set()              # source objects moved to prototypes
         # geometry plugin name -> the wrapping Node's descriptor (see _nodeOwnersByGeometry).
         self._nodeOwnerDescs: dict[str, dict] = {}
+
+        # Chaos Scatter import state (see vray_tools/scatter_import.py).
+        self.pendingScatters: list = []     # carriers whose targets and models are filled in later
+        self.scatterCreated = False         # a rollback must clean up the scatter's own data
+        self.scatterAlignedModels: set = set()   # models whose local axes were made Blender's
+        # scene path -> object, including the Empties _buildHierarchy created for group Nodes.
+        self.hierarchyByPath: dict[str, bpy.types.Object] = {}
 
     def runPhases(self):
         # Objects must be created before materials, and material slots assigned after both.
@@ -352,6 +372,9 @@ class SceneImporter:
             phases.append(("linking lights", self._importLightLinking))
         # Keep after every phase that creates objects.
         phases.append(("building hierarchy", self._buildHierarchy))
+        if self.options.importGeometry and self.options.importInstances:
+            # Keep after the hierarchy. A scatter model can be a group, which is an Empty made there.
+            phases.append(("importing scatters", self._importScatters))
         if self.options.importAnimation:
             # Keep after the hierarchy. Transform keys are local to the parent.
             phases.append(("importing animation", self._importAnimation))
@@ -438,6 +461,9 @@ class SceneImporter:
         """ Remove everything created by this import after a cancellation. """
         try:
             self.ledger.rollback()
+            if self.scatterCreated:
+                with _suppressAndLog("rollback scatter data"):
+                    scatter_import.cleanupAfterRollback()
             if self._sceneStateSaved:
                 # Removing the datablocks left these pointers cleared, not restored.
                 self.context.scene.world = self._prevWorld
@@ -535,8 +561,8 @@ class SceneImporter:
 
     def _applyCoordAdjustToVectors(self):
         """ When a coordinate flip is active, remap the world-space direction params it
-            affects: TexFalloff.direction_type (world axis), GeomHair.gravity_vector and
-            EnvironmentFog.yup. """
+            affects: TexFalloff.direction_type (world axis), GeomHair.gravity_vector,
+            EnvironmentFog.yup and PhxShaderOceanTex.up_vector. """
         if self.coordAdjust is None:
             return
         coordAdjust3x3 = self.coordAdjust.to_3x3()
@@ -575,6 +601,15 @@ class SceneImporter:
                 attrs['yup'] = 0
             elif abs(abs(up.y) - 1.0) < 1e-4:
                 attrs['yup'] = 1
+
+        # up_vector picks the axis the ocean waves rise along (1 = Y, the V-Ray default, 2 = Z).
+        for ocean in self.byType.get('PhxShaderOceanTex', []):
+            attrs = ocean['Attributes']
+            up = coordAdjust3x3 @ mathutils.Vector((0, 0, 1) if int(attrs.get('up_vector', 1)) == 2 else (0, 1, 0))
+            if abs(abs(up.z) - 1.0) < 1e-4:
+                attrs['up_vector'] = 2
+            elif abs(abs(up.y) - 1.0) < 1e-4:
+                attrs['up_vector'] = 1
 
     def _importGeometry(self):
         meshDescs = self.byType.get('GeomStaticMesh', [])
@@ -731,6 +766,10 @@ class SceneImporter:
             if idx % _YIELD_EVERY == 0:
                 yield idx / total
 
+        # Keep after the Nodes, which make the enmeshes' source and reference objects, and before
+        # the object selectors, which may list an enmesh.
+        enmesh_import.importEnmeshes(self)
+
         # Keep before the environment phase, which resolves EnvironmentFog.gizmos.
         if self.options.importEnvironment:
             self._importFogGizmos()
@@ -779,7 +818,7 @@ class SceneImporter:
             return
         attrs = linkerDesc['Attributes']
 
-        # light object -> {mode, targets, illum, shadow}
+        # light object -> {mode, targets: {object: {illumination, shadows}}}
         perLight: dict = {}
 
         def collect(listAttr: str, flagAttr: str, isShadow: bool):
@@ -798,12 +837,10 @@ class SceneImporter:
                     self.stats.skipped['light linking (object not imported)'] += unresolved
                 # include_exclude is the V-Ray flag plus one.
                 mode = str(int(flags[index]) + 1) if index < len(flags) else '1'
-                record = perLight.setdefault(lightObj, {'mode': mode, 'targets': [],
-                                                        'illum': False, 'shadow': False})
-                record['shadow' if isShadow else 'illum'] = True
+                record = perLight.setdefault(lightObj, {'mode': mode, 'targets': {}})
                 for obj in targets:
-                    if obj not in record['targets']:
-                        record['targets'].append(obj)
+                    itemFlags = record['targets'].setdefault(obj, {'illumination': False, 'shadows': False})
+                    itemFlags['shadows' if isShadow else 'illumination'] = True
 
         collect('ignored_lights', 'include_exclude_light_flags', False)
         collect('ignored_shadow_lights', 'include_exclude_shadow_flags', True)
@@ -815,10 +852,11 @@ class SceneImporter:
             with _suppressAndLog(f"light linking for '{lightObj.name}'"):
                 vrayLight = lightObj.data.vray
                 vrayLight.include_exclude = record['mode']
-                vrayLight.illumination_shadow = ('2' if record['illum'] and record['shadow']
-                                                 else ('1' if record['shadow'] else '0'))
-                for obj in record['targets']:
+                for obj, itemFlags in record['targets'].items():
                     vrayLight.objectList.addListItem(self.context, obj)
+                    item = vrayLight.objectList.selectedItems[obj.name]
+                    item.illumination = itemFlags['illumination']
+                    item.shadows = itemFlags['shadows']
                 self.stats.extras += 1
 
     def _resolveObjectSelectors(self):
@@ -837,6 +875,7 @@ class SceneImporter:
                     op.use_visibility = True
 
     def _importNodeObject(self, nodeDesc: dict):
+        """ Create the object of a Node. Returns it, or None if the Node creates none or defers it. """
         attrs = nodeDesc['Attributes']
 
         geomRef = attrs.get('geometry')
@@ -865,6 +904,9 @@ class SceneImporter:
                 return
             if self.options.importInstances and geomDesc['ID'] in _INSTANCER_TYPES:
                 return   # Built as a point cloud by the instancer phase.
+            if geomDesc['ID'] == 'GeomEnmesh':
+                self.pendingEnmeshes.append((nodeDesc, geomDesc))
+                return
             if geomDesc['ID'] == 'GeomMeshFile':
                 obj = self._createProxyObject(geomDesc, objName)
             elif geomDesc['ID'] == 'VRayScene':
@@ -880,20 +922,7 @@ class SceneImporter:
             obj, self.worldMatrix(attrs.get('transform')),
             mathutils.Vector(tuple(pivot)[:3]) * self.vertexScale if pivot is not None else None)
         self._registerTransformSource(obj, nodeDesc, post=pivotShift)
-
-        if not attrs.get('visible', True):
-            obj.hide_render = True
-            obj.hide_viewport = True
-
-        # visible maps onto hide_render/hide_viewport inverted, outside _applyAttr, so record it here.
-        if self.animTargets is not None and 'visible' in (nodeDesc.get('AnimatedKeys') or {}):
-            for prop in ('hide_render', 'hide_viewport'):
-                self.animTargets.record(obj, prop, nodeDesc['Name'], 'visible',
-                                        written=getattr(obj, prop), interp='CONSTANT',
-                                        convert=lambda value: not value)
-
-        self._importObjectProperties(obj, attrs)
-        self._importUserAttributes(obj, attrs)
+        self._importNodeAttributes(obj, nodeDesc)
 
         # Attach displacement/subdivision if the Node's geometry was a wrapper plugin.
         if wrapperDesc := self.geomWrappers.get(geomRefName):
@@ -913,6 +942,28 @@ class SceneImporter:
             # obj.data is None for the Empty-backed geometry plugins; _assignNodeMaterial routes
             # those to obj.vray.material instead of to a slot.
             self.pendingAssignments.append((obj, obj.data, _refName(mtlRef)))
+
+        return obj
+
+    def _importNodeAttributes(self, obj: bpy.types.Object, nodeDesc: dict, visibilityDesc: dict = None):
+        """ Import the visibility, render properties and user attributes of the Node of 'obj'. The
+            visibility is that of 'visibilityDesc' if given, another Node showing 'obj'. """
+        attrs = nodeDesc['Attributes']
+        visibilityDesc = visibilityDesc or nodeDesc
+
+        if not visibilityDesc['Attributes'].get('visible', True):
+            obj.hide_render = True
+            obj.hide_viewport = True
+
+        # visible maps onto hide_render/hide_viewport inverted, outside _applyAttr, so record it here.
+        if self.animTargets is not None and 'visible' in (visibilityDesc.get('AnimatedKeys') or {}):
+            for prop in ('hide_render', 'hide_viewport'):
+                self.animTargets.record(obj, prop, visibilityDesc['Name'], 'visible',
+                                        written=getattr(obj, prop), interp='CONSTANT',
+                                        convert=lambda value: not value)
+
+        self._importObjectProperties(obj, attrs)
+        self._importUserAttributes(obj, attrs)
 
     def _importObjectProperties(self, obj: bpy.types.Object, attrs: dict):
         """ Import object-level render properties onto obj.vray.VRayObjectProperties. The
@@ -1079,7 +1130,7 @@ class SceneImporter:
                 'displacement_amount', 'displacement_shift', 'water_level'}
         NodesImport.pluginAttrsToPropGroup(_descWithout('GeomStaticSmoothedMesh', attrs, skip),
                                             node.GeomStaticSmoothedMesh, 'GeomStaticSmoothedMesh',
-                                            restoreVRayDefaults=True, stats=self.stats,
+                                            scaleDistance=True, restoreVRayDefaults=True, stats=self.stats,
                                             animTargets=self.animTargets, source=sourceDesc, node=node)
         if 'Subdivision' in objOutput.inputs:
             objTree.links.new(node.outputs[0], objOutput.inputs['Subdivision'])
@@ -1105,6 +1156,8 @@ class SceneImporter:
             if parent is None or parent is obj:
                 continue
             self._parentPreservingWorld(obj, parent)
+
+        self.hierarchyByPath = hier
 
     def _registerTransformSource(self, obj: bpy.types.Object, pluginDesc: dict,
                                  paramName: str = 'transform', post: mathutils.Matrix = None):
@@ -1222,6 +1275,7 @@ class SceneImporter:
         # file is known to be good here and the import already budgets for the process.
         from vray_blender.plugins.geometry.GeomMeshFile import rebuildObjectHierarchy
         rebuildObjectHierarchy(geomMeshFile)
+        _importProxyVisibility(geomMeshFile, geomDesc['Attributes'])
         self.proxyDataByPlugin[geomDesc['Name']] = proxyObj.data
         return proxyObj
 
@@ -1493,8 +1547,10 @@ class SceneImporter:
             attrs.setdefault(texAttr, attrs.pop('color_tex'))
 
         # units==0 makes 'intensity' a raw radiant intensity; any other value is photometric.
+        conversions = {}
         if pluginType in _INVERSE_SQUARE_LIGHTS and int(attrs.get('units', 0)) == 0 and (intensity := attrs.get('intensity')) is not None:
-            attrs['intensity'] = intensity * (self.vertexScale ** 2)
+            conversions['intensity'] = lambda v, scale=self.vertexScale ** 2: v * scale
+            attrs['intensity'] = conversions['intensity'](intensity)
 
         lightData = NodesImport.createLightFromPluginDesc(pluginType, attrs, name)
         self.ledger.track(lightData)
@@ -1523,6 +1579,8 @@ class SceneImporter:
         if pluginType == 'LightMesh' and (geomRef := attrs.get('geometry')):
             rawGeomName = _refName(geomRef)
             emitter = self._objectForGeometry(self.geomAliases.get(rawGeomName, rawGeomName), transform, objName=f"{name} Emitter", register=False)
+            if emitter is not None:
+                self.meshLightEmitters[lightDesc['Name']] = emitter
 
         if emitter is None:
             objectResolver = self.resolveObjectPlugin
@@ -1531,12 +1589,23 @@ class SceneImporter:
             def objectResolver(pluginName, linkType):
                 return emitter if pluginName == rawGeomName else self.resolveObjectPlugin(pluginName, linkType)
 
+        # Imported as stars_north_angle
+        northVector = attrs.pop('stars_north_vector', None) if pluginType == 'SunLight' else None
+
         lightNtree = createNodeTreeForLightObject(lightData, isNewLight=True)
         importContext = self._importContext(lightNtree, objectResolver)
         # 'transform' is applied to the object, not exported as a Transform node.
         lightDescNoTm = {**lightDesc, 'Attributes': attrs}
+        firstTarget = len(self.animTargets.targets) if self.animTargets is not None else 0
         lightNode = NodesImport.createNode(importContext, lightDescNoTm)
+        if self.animTargets is not None:
+            self.animTargets.convertRecordedKeys(firstTarget, lightDesc['Name'], conversions)
         if lightNode is not None:
+            if northVector is not None:
+                north = mathutils.Vector(northVector[:3])
+                if self.coordAdjust is not None:
+                    north = self.coordAdjust.to_3x3() @ north
+                lightNode.SunLight.stars_north_angle = math.atan2(north.x, north.y)
             _rearrangeAndCheck(lightNtree, lightNode)
 
     def _objectForGeometry(self, geomName: str, transform=None, *, objName: str = None,
@@ -1573,8 +1642,26 @@ class SceneImporter:
                     self._autoFrameOrtho(camObj)
                 if i == primaryIdx:
                     self.context.scene.camera = camObj
+                    self._applyFilmOffset(camObj.data)
             except Exception as e:
                 self._recordError(rvDesc['Name'], 'camera', e)
+
+    def _applyFilmOffset(self, camData: bpy.types.Camera):
+        """ SettingsOutput.film_offset_x/y shifts the rendering camera's image, in pixels. Blender's
+            shift_x/y is the same offset as a fraction of the image side the sensor fit picks. """
+        outputDesc = self._firstReferencing('SettingsOutput')
+        if outputDesc is None:
+            return
+        attrs = outputDesc['Attributes']
+        w, h = _frameSize(attrs)
+        if not (w and h):
+            return
+        size = float(h if camera_utils.getCameraSensorFit(camData.sensor_fit, w, h) == 'VERTICAL' else w)
+        camData.shift_x = attrs.get('film_offset_x', 0.0) / size
+        self._recordCameraAnim(outputDesc, 'film_offset_x', camData, 'shift_x', convert=lambda v: v / size)
+        # V-Ray's image Y axis points down, Blender's shift_y points up.
+        camData.shift_y = -attrs.get('film_offset_y', 0.0) / size
+        self._recordCameraAnim(outputDesc, 'film_offset_y', camData, 'shift_y', convert=lambda v: -v / size)
 
     def _createCameraObject(self, rvDesc: dict) -> bpy.types.Object:
         """ Create the camera datablock and object, apply the RenderView transform and
@@ -1638,6 +1725,8 @@ class SceneImporter:
             orthoWidth = attrs.get('orthographicWidth', 0.0)
             # orthographicWidth is the world-space frame width; auto-fit only if it is missing.
             if orthoWidth > 0.0:
+                # The width runs along the image width, like Blender's ortho_scale on a Horizontal fit.
+                camData.sensor_fit = 'HORIZONTAL'
                 camData.ortho_scale = orthoWidth * self.vertexScale
                 self._recordCameraAnim(rvDesc, 'orthographicWidth', camData, 'ortho_scale',
                                        convert=lambda v: v * self.vertexScale)
@@ -1674,7 +1763,7 @@ class SceneImporter:
                 self._recordCameraAnim(physicalDesc, 'film_width', camData, 'sensor_width')
             if physicalAttrs.get('specify_fov') and (fov := physicalAttrs.get('fov')) and fov > 0.0:
                 aspect = self._outputAspect()
-                camData.angle = camera_utils.correctFovForAspectOnImport(fov, aspect)
+                camData.angle = camera_utils.correctFovForAspectOnImport(fov, aspect, camData.sensor_fit)
                 self._recordCameraAnim(physicalDesc, 'fov', camData, 'lens',
                                        convert=_fovKeyToLens(camData, aspect), bake=True)
             elif (focal := physicalAttrs.get('focal_length')):
@@ -1706,7 +1795,7 @@ class SceneImporter:
             if fov is not None and fov > 0.0:
                 camData.sensor_fit = 'HORIZONTAL'
                 aspect = self._outputAspect()
-                camData.angle = camera_utils.correctFovForAspectOnImport(fov, aspect)
+                camData.angle = camera_utils.correctFovForAspectOnImport(fov, aspect, camData.sensor_fit)
                 self._recordCameraAnim(rvDesc, 'fov', camData, 'lens',
                                        convert=_fovKeyToLens(camData, aspect), bake=True)
 
@@ -1765,7 +1854,7 @@ class SceneImporter:
         settingsCamera.override_fov = overrideFov
         if overrideFov:
             camData.sensor_fit = 'HORIZONTAL'
-            camData.angle = camera_utils.correctFovForAspectOnImport(srcFov, self._outputAspect())
+            camData.angle = camera_utils.correctFovForAspectOnImport(srcFov, self._outputAspect(), camData.sensor_fit)
 
         camType = str(settingsCamera.type)
 
@@ -2020,7 +2109,7 @@ class SceneImporter:
         'SettingsImageSampler', 'SettingsCaustics', 'SettingsOptions',
         'SettingsRegionsGenerator', 'SettingsRTEngine', 'SettingsRenderChannels',
         'SettingsDefaultDisplacement', 'SettingsMotionBlur', 'SettingsCameraDof', 'SettingsHair',
-        'SettingsTextureCache', 'SettingsOutput',
+        'SettingsTextureCache', 'SettingsOutput', 'SettingsGaussianSplats',
     )
 
     # Registered as scene property groups, but no panel draws them, so they are applied only
@@ -2046,7 +2135,7 @@ class SceneImporter:
         # ray attrs. The rest are filled from the image sampler on export (see _importGpuSampling)
         # or drawn nowhere, like enable_bucket_sampler, which at 0 makes V-Ray GPU progressive.
         'SettingsRTEngine': {
-            'opencl_resizeTextures', 'opencl_texsize', 'opencl_textureFormat', 'out_of_core_textures',
+            'opencl_resizeTextures', 'out_of_core_textures',
             'gpu_bundle_size', 'gpu_samples_per_pixel',
         },
         # The Depth of Field rollout draws these.
@@ -2216,8 +2305,8 @@ class SceneImporter:
         # Resolution goes to scene.render rather than to the SettingsOutput property group the
         # rest of the plugin was applied onto above.
         if outputDesc := self._firstReferencing('SettingsOutput'):
-            outAttrs = outputDesc['Attributes']
-            if (w := outAttrs.get('img_width')) and (h := outAttrs.get('img_height')):
+            w, h = _frameSize(outputDesc['Attributes'])
+            if w and h:
                 self.context.scene.render.resolution_x = int(w)
                 self.context.scene.render.resolution_y = int(h)
 
@@ -2316,6 +2405,12 @@ class SceneImporter:
         for instType in _INSTANCER_TYPES:
             for desc in self.byType.get(instType, []):
                 try:
+                    if desc['Name'] in self.enmeshInstancers:
+                        continue   # Imported or reported by enmesh_import.importEnmeshes().
+                    if instType == 'GeomInstancer' and \
+                            (scatterDesc := scatter_import.scatterOf(self, desc)) is not None:
+                        self._importScatterCarrier(desc, scatterDesc)
+                        continue
                     parsed = instancer_import.parseInstancer(desc, self)
                     if parsed is None or parsed.count == 0:
                         self.stats.skipped[f'{instType} (empty)'] += 1
@@ -2340,6 +2435,37 @@ class SceneImporter:
                         self.objectsByPath.setdefault(pathKey, obj)
             except Exception as e:
                 self._recordError(name, 'instancer', e)
+
+        enmesh_import.linkInstancedSources(self)
+
+    def _importScatterCarrier(self, instancerDesc: dict, scatterDesc: dict):
+        """ The first half of a Chaos Scatter import, see scatter_import. """
+        if not scatter_import.isAvailable():
+            debug.printWarning(f"'{scatterDesc['Name']}': the Chaos Scatter add-on is not enabled; "
+                               "the scatter is not imported")
+            self.stats.skipped['GeomScatter (Chaos Scatter not enabled)'] += 1
+            return
+
+        ownerDesc = self._nodeOwnerDescs.get(instancerDesc['Name'])
+        pending = scatter_import.createCarrier(self, ownerDesc, scatterDesc)
+        self.pendingScatters.append(pending)
+        self.stats.extras += 1
+
+        # Register the carrier under its wrapping Node, which _importNodeObject skipped.
+        if ownerDesc is not None:
+            self.objectByNodePlugin.setdefault(ownerDesc['Name'], pending.obj)
+            post = self.coordAdjust.inverted() if self.coordAdjust is not None else None
+            self._registerTransformSource(pending.obj, ownerDesc, post=post)
+            if pathKey := _scenePathKey(ownerDesc['Attributes']):
+                self.objectsByPath.setdefault(pathKey, pending.obj)
+
+    def _importScatters(self):
+        """ The second half of a Chaos Scatter import, once every object and group exists. """
+        for pending in self.pendingScatters:
+            try:
+                scatter_import.fillCarrier(self, pending)
+            except Exception as e:
+                self._recordError(pending.scatterDesc['Name'], 'scatter', e)
 
     def _importSplat(self, splatDesc: dict):
 
@@ -2621,14 +2747,24 @@ class SceneImporter:
     def _outputAspect(self) -> float:
         """ width/height of the source SettingsOutput, for correctFovForAspectOnImport(). """
         if outputDesc := self._firstReferencing('SettingsOutput'):
-            attrs = outputDesc['Attributes']
-            if (w := attrs.get('img_width')) and (h := attrs.get('img_height')):
+            w, h = _frameSize(outputDesc['Attributes'])
+            if w and h:
                 return float(w) / float(h)
         return 1.0
 
     # --------------------------------------------------------------------------
     # Helpers
     # --------------------------------------------------------------------------
+
+    def _nodesByGeometry(self) -> dict[str, list[dict]]:
+        """ geometry plugin name -> the Nodes rendering it, in scene order. The Nodes of a displacement or
+            subdivision wrapper are listed under the mesh it wraps, so call it after _importGeometry(). """
+        if self._geometryNodes is None:
+            self._geometryNodes = {}
+            for nodeDesc in self.byType.get('Node', []):
+                if geomRef := _refName(nodeDesc['Attributes'].get('geometry')):
+                    self._geometryNodes.setdefault(self.geomAliases.get(geomRef, geomRef), []).append(nodeDesc)
+        return self._geometryNodes
 
     def _nodeOwnersByGeometry(self) -> dict:
         """ geometry plugin name -> (material name or None, transform) off the wrapping Node, for geometry that
@@ -2638,16 +2774,11 @@ class SceneImporter:
             the geometry without shading it. """
         if self._nodeOwners is None:
             self._nodeOwners = {}
-            for nodeDesc in self.byType.get('Node', []):
-                attrs = nodeDesc['Attributes']
-                if not (geomRef := _refName(attrs.get('geometry'))):
-                    continue
-                mtlName = _refName(mtlRef) if (mtlRef := attrs.get('material')) else None
-                if (owner := self._nodeOwners.get(geomRef)) is None:
-                    self._nodeOwners[geomRef] = (mtlName, attrs.get('transform'))
-                    self._nodeOwnerDescs.setdefault(geomRef, nodeDesc)
-                elif mtlName and owner[0] is None:
-                    self._nodeOwners[geomRef] = (mtlName, owner[1])
+            for geomName, nodeDescs in self._nodesByGeometry().items():
+                mtlName = next((_refName(mtlRef) for desc in nodeDescs if (mtlRef := desc['Attributes'].get('material'))),
+                               None)
+                self._nodeOwners[geomName] = (mtlName, nodeDescs[0]['Attributes'].get('transform'))
+                self._nodeOwnerDescs[geomName] = nodeDescs[0]
         return self._nodeOwners
 
     def _newObject(self, name: str, data = None) -> bpy.types.Object:
@@ -2784,6 +2915,27 @@ class SceneImporter:
         self.stats.errors.append((pluginName, phase, str(e)))
 
 
+def _importProxyVisibility(geomMeshFile, attrs: dict):
+    """ Check the object rows of an imported proxy so that they show the objects the visibility list
+        of its GeomMeshFile shows. The rows come in checked under 'Include', and the scene's list
+        type alone would turn every checked object into a hidden one under 'Exclude'.
+    """
+    rows = [i for i in geomMeshFile.object_hierarchy.items if i.isObject]
+    if not rows:
+        return   # Nothing was read from the file, and the export then shows the whole proxy.
+
+    names = attrs.get('visibility_list_names') or []
+    names = {n.lstrip('/') for n in (names if isinstance(names, (list, tuple)) else [names])}
+    include = int(attrs.get('visibility_lists_type', 0)) == 1
+    fullNames = bool(attrs.get('use_full_names', False))
+
+    geomMeshFile.visibility_lists_type = '1'
+    # In list order, so a group's cascade to its children comes before they are set themselves.
+    for row in rows:
+        name = row.fullPath.lstrip('/') if fullNames else row.fullPath.rsplit('/', 1)[-1]
+        row.enabled = (name in names) == include
+
+
 def _descWithout(pluginId: str, attrs: dict, skip) -> dict:
     """ A descriptor carrying 'attrs' minus 'skip', for a pluginAttrsToPropGroup fill whose caller handles the
         skipped attributes itself. """
@@ -2837,10 +2989,18 @@ def _hasShear(basis: mathutils.Matrix) -> bool:
                for i, j in ((0, 1), (0, 2), (1, 2)))
 
 
+def _frameSize(outputAttrs: dict) -> tuple:
+    """ The full camera frame size of a SettingsOutput. img_width/height is only the region when the image
+        is cropped to it. V-Ray uses img_width/height when bmp_width/height is not set. """
+    return (outputAttrs.get('bmp_width', outputAttrs.get('img_width')),
+            outputAttrs.get('bmp_height', outputAttrs.get('img_height')))
+
+
 def _fovKeyToLens(camData: bpy.types.Camera, aspect: float):
     """ Returns a converter from a V-Ray fov key to camData.lens. """
-    sensor = camData.sensor_height if camData.sensor_fit == 'VERTICAL' else camData.sensor_width
-    return lambda fov: 0.5 * sensor / math.tan(0.5 * camera_utils.correctFovForAspectOnImport(fov, aspect))
+    fit = camData.sensor_fit
+    sensor = camData.sensor_height if fit == 'VERTICAL' else camData.sensor_width
+    return lambda fov: 0.5 * sensor / math.tan(0.5 * camera_utils.correctFovForAspectOnImport(fov, aspect, fit))
 
 
 def _rearrangeAndCheck(ntree: bpy.types.NodeTree, outputNode: bpy.types.Node):
@@ -2881,21 +3041,6 @@ def _addUserAttribute(userAttrs, name: str, valueType: str, value):
             item.value_float = float(value)
         else:
             item.value_string = str(value)
-
-
-def _scenePathKey(attrs: dict) -> str | None:
-    """ The hierarchy path from scene_name element [1] ("scene/A/B/leaf"), with the
-        "scene/" prefix stripped and empty segments dropped ("A/B/leaf"). The last
-        segment is the object itself; the preceding ones are its ancestor groups.
-        Returns None when there is no path (materials, RenderView, single-element). """
-    sceneName = attrs.get('scene_name')
-    if not (isinstance(sceneName, (list, tuple)) and len(sceneName) > 1):
-        return None
-    path = sceneName[1]
-    if not (isinstance(path, str) and path.startswith('scene/')):
-        return None
-    parts = [p for p in path[len('scene/'):].split('/') if p]
-    return '/'.join(parts) if parts else None
 
 
 def _saveSceneSettings(scene: bpy.types.Scene) -> list:

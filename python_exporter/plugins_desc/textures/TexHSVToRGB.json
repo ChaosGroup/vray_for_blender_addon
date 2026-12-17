@@ -1,6 +1,6 @@
 
 {
-    "Desciption" : "TexHSVToRGB",
+    "Description" : "TexHSVToRGB",
     "ID" : "TexHSVToRGB",
     "Name" : "HSV To RGB",
     "Parameters" : 

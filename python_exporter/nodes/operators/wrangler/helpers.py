@@ -22,7 +22,7 @@ _OUTPUT_BY_TREE_TYPE = {k: v for k, v in _OUTPUT_NODE_TYPES.items() if k != 'SHA
 
 
 # Tree-root and container nodes that Delete Unused must never remove.
-# Frames and reroutes are also kept so the user can prune them deliberately.
+# Frames, comments and reroutes are also kept so the user can prune them deliberately.
 # NodeGroupOutput has no .outputs at all, so it would otherwise be classified
 # as "unused" when running the operator inside a group, taking the whole tree
 # down with it. NodeGroupInput is kept for symmetry.
@@ -30,6 +30,7 @@ _END_NODE_TYPES = set(_OUTPUT_BY_TREE_TYPE.values()) | {
     'VRayNodeRenderChannels',
     'VRayNodeEffectsHolder',
     'NodeFrame',
+    'NodeComment',   # Blender 5.3+
     'NodeReroute',
     'NodeGroupInput',
     'NodeGroupOutput',

@@ -13,7 +13,6 @@
     by bl_label. Unifying all three is worth doing, but it is a separate cleanup.
 """
 
-import bpy
 
 from vray_blender.nodes.texture_groups import TEXTURE_GROUP_ICONS, getTextureGroup
 from vray_blender.ui import icons

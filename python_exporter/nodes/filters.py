@@ -22,6 +22,10 @@ def filterMaterials(mtl):
     return mtl.vray.is_vray_class
 
 
+def filterCameras(obj):
+    return (obj.type == 'CAMERA')
+
+
 def filterSuns(obj):
     return filterLights(obj) and (obj.data.type == 'SUN')
 

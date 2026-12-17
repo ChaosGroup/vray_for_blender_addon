@@ -182,12 +182,14 @@ void ProductionExporter::renderEnd()
 		m_exporter->set_callback_on_bucket_ready(nullptr);
 		m_exporter->set_callback_on_rt_image_updated(nullptr);
 		m_exporter->set_callback_on_vfb_layers_updated(nullptr);
+
+		m_renderFinished = true;
+		// Release the reference to Blender's buffer before the render pass is freed. Both calls
+		// wait for a copy into it that is still running, so keep the GIL released.
+		m_exporter->setRenderBuffer(nullptr, 0, 0, 0);
+		m_exporter->clearElementDestinations();
 	}
 
-	m_renderFinished = true;
-	// Release the reference to Blender's buffer before the render pass is freed.
-	m_exporter->setRenderBuffer(nullptr, 0, 0, 0);
-	m_exporter->clearElementDestinations();
 	m_renderPass = nullptr;
 	m_elementPasses.clear();
 }

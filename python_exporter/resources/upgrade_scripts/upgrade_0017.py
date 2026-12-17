@@ -4,7 +4,7 @@
 
 import bpy
 
-from vray_blender.utils.upgrade_scene import upgradeScene, sceneNeedsUpgrade, scopedForUpgrade
+from vray_blender.utils.upgrade_scene import scopedForUpgrade
 
 
 def directLights() :

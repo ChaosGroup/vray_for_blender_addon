@@ -2,36 +2,15 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+import bpy
 import mathutils
-
 
 from vray_blender import debug
 from vray_blender.exporting import node_export as commonNodesExport
-from vray_blender.exporting.tools import *
-from vray_blender.lib.defs import *
+from vray_blender.exporting.tools import saveShaderScript
+from vray_blender.lib.defs import AttrListValue, AttrPlugin, NodeContext, PluginDesc
 from vray_blender.lib.names import Names
-
 from vray_blender.bin import VRayBlenderLib as vray
-
-def exportVRayNodeBRDFBump(nodeCtx: NodeContext):
-    node = nodeCtx.node
-
-    pluginName = Names.treeNode(nodeCtx)
-    pluginDesc = PluginDesc(pluginName, 'BRDFBump')
-    
-    commonNodesExport.exportNodeTree(nodeCtx, pluginDesc)
-
-    sockBump = getInputSocketByName(node, "bump_tex_float")
-    sockNormal = getInputSocketByName(node, "bump_tex_color")
-    if sockBump and sockBump.hasActiveFarLink():
-        pluginDesc.removeAttribute("bump_tex_color")
-    else:
-        pluginDesc.removeAttribute("bump_tex_float")
-        uvwgenPlg = commonNodesExport.getTextureUVWGen(nodeCtx, sockNormal)
-        if not uvwgenPlg.isEmpty():
-            pluginDesc.setAttribute("normal_uvwgen", uvwgenPlg)
-
-    return commonNodesExport.exportPluginWithStats(nodeCtx, pluginDesc)
 
 
 def _buildShaderScriptArgumentList(nodeCtx: NodeContext, script):

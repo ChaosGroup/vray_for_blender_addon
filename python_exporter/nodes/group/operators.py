@@ -106,6 +106,11 @@ def _getSocketByName(sockets, name):
     return None
 
 
+def _getSocketById(sockets, identifier):
+    """ Find a socket by identifier in a socket collection. """
+    return next((sock for sock in sockets if sock.identifier == identifier), None)
+
+
 def _getSocketIndex(sockets, socket):
     """ Get the index of a socket in a socket collection. """
     for idx, sock in enumerate(sockets):
@@ -119,7 +124,11 @@ def _snapshotLinks(tree, selectedNames):
         Returns (incoming, outgoing) as lists of plain-data tuples.
 
         Each tuple: (from_node_name, from_socket_name, from_socket_bl_idname,
-                     to_node_name, to_socket_name, to_socket_bl_idname)
+                     to_node_name, to_socket_name, to_socket_bl_idname,
+                     from_socket_identifier, to_socket_identifier)
+
+        A group node can have two inputs of one name, so the sockets of nodes that stay outside
+        the selection are found again by identifier.
 
         This captures everything as strings so that Blender link/socket
         references are never held past tree modifications.
@@ -134,7 +143,8 @@ def _snapshotLinks(tree, selectedNames):
         fromType = getattr(link.from_socket, 'vray_socket_base_type', '') or link.from_socket.bl_idname
         toType   = getattr(link.to_socket, 'vray_socket_base_type', '') or link.to_socket.bl_idname
         data = (link.from_node.name, link.from_socket.name, fromType,
-                link.to_node.name,   link.to_socket.name,   toType)
+                link.to_node.name,   link.to_socket.name,   toType,
+                link.from_socket.identifier, link.to_socket.identifier)
         fromInside = data[0] in selectedNames
         toInside   = data[3] in selectedNames
 
@@ -206,7 +216,7 @@ def makeGroupFromNodes(parentTree, nodes, groupTreeType, groupName="VRayGroup", 
 
     # Create group interface sockets for incoming links and wire them up
     inputSocketMap = {}  # (from_node, from_socket) -> index
-    for fromNodeName, fromSockName, _, toNodeName, toSockName, toSockType in incoming:
+    for fromNodeName, fromSockName, _, toNodeName, toSockName, toSockType, _, _ in incoming:
         key = (fromNodeName, fromSockName)
         if key not in inputSocketMap:
             blenderType = _BLENDER_SOCKET_TYPE_MAP.get(toSockType, 'NodeSocketFloat')
@@ -224,7 +234,7 @@ def makeGroupFromNodes(parentTree, nodes, groupTreeType, groupName="VRayGroup", 
 
     # Create group interface sockets for outgoing links and wire them up
     outputSocketMap = {}  # (from_node, from_socket) -> index
-    for fromNodeName, fromSockName, fromSockType, toNodeName, toSockName, _ in outgoing:
+    for fromNodeName, fromSockName, fromSockType, toNodeName, toSockName, _, _, _ in outgoing:
         key = (fromNodeName, fromSockName)
         if key not in outputSocketMap:
             blenderType = _BLENDER_SOCKET_TYPE_MAP.get(fromSockType, 'NodeSocketFloat')
@@ -251,22 +261,22 @@ def makeGroupFromNodes(parentTree, nodes, groupTreeType, groupName="VRayGroup", 
     syncGroupNodeSockets(groupNode)
 
     # Reconnect incoming links: external upstream node -> group node input
-    for fromNodeName, fromSockName, _, _, _, _ in incoming:
+    for fromNodeName, fromSockName, _, _, _, _, fromSockId, _ in incoming:
         key = (fromNodeName, fromSockName)
         idx = inputSocketMap[key]
         fromNode = parentTree.nodes.get(fromNodeName)
         if fromNode and idx < len(groupNode.inputs):
-            fromSock = _getSocketByName(fromNode.outputs, fromSockName)
+            fromSock = _getSocketById(fromNode.outputs, fromSockId)
             if fromSock:
                 parentTree.links.new(fromSock, groupNode.inputs[idx])
 
     # Reconnect outgoing links: group node output -> external downstream node
-    for fromNodeName, fromSockName, _, toNodeName, toSockName, _ in outgoing:
+    for fromNodeName, fromSockName, _, toNodeName, toSockName, _, _, toSockId in outgoing:
         key = (fromNodeName, fromSockName)
         idx = outputSocketMap[key]
         toNode = parentTree.nodes.get(toNodeName)
         if toNode and idx < len(groupNode.outputs):
-            toSock = _getSocketByName(toNode.inputs, toSockName)
+            toSock = _getSocketById(toNode.inputs, toSockId)
             if toSock:
                 parentTree.links.new(groupNode.outputs[idx], toSock)
 
@@ -566,7 +576,7 @@ class VRAY_OT_node_group_insert(bpy.types.Operator):
         inputSocketMap = {}
         if inputNode:
             existingInputs = len(inputNode.outputs) - 1  # -1 for __extend__
-            for fromNodeName, fromSockName, _, toNodeName, toSockName, toSockType in incoming:
+            for fromNodeName, fromSockName, _, toNodeName, toSockName, toSockType, _, _ in incoming:
                 if fromNodeName == groupNode.name:
                     continue
 
@@ -588,7 +598,7 @@ class VRAY_OT_node_group_insert(bpy.types.Operator):
         outputSocketMap = {}
         if outputNode:
             existingOutputs = len(outputNode.inputs) - 1  # -1 for __extend__
-            for fromNodeName, fromSockName, fromSockType, toNodeName, toSockName, _ in outgoing:
+            for fromNodeName, fromSockName, fromSockType, toNodeName, toSockName, _, _, _ in outgoing:
                 if toNodeName == groupNode.name:
                     continue
 
@@ -610,7 +620,7 @@ class VRAY_OT_node_group_insert(bpy.types.Operator):
         syncGroupNodeSockets(groupNode)
 
         # Reconnect external links to the group node
-        for fromNodeName, fromSockName, _, _, _, _ in incoming:
+        for fromNodeName, fromSockName, _, _, _, _, fromSockId, _ in incoming:
             if fromNodeName == groupNode.name:
                 continue
             key = (fromNodeName, fromSockName)
@@ -618,11 +628,11 @@ class VRAY_OT_node_group_insert(bpy.types.Operator):
                 idx = inputSocketMap[key]
                 fromNode = editTree.nodes.get(fromNodeName)
                 if fromNode and idx < len(groupNode.inputs):
-                    fromSock = _getSocketByName(fromNode.outputs, fromSockName)
+                    fromSock = _getSocketById(fromNode.outputs, fromSockId)
                     if fromSock:
                         editTree.links.new(fromSock, groupNode.inputs[idx])
 
-        for fromNodeName, fromSockName, _, toNodeName, toSockName, _ in outgoing:
+        for fromNodeName, fromSockName, _, toNodeName, toSockName, _, _, toSockId in outgoing:
             if toNodeName == groupNode.name:
                 continue
             key = (fromNodeName, fromSockName)
@@ -630,7 +640,7 @@ class VRAY_OT_node_group_insert(bpy.types.Operator):
                 idx = outputSocketMap[key]
                 toNode = editTree.nodes.get(toNodeName)
                 if toNode and idx < len(groupNode.outputs):
-                    toSock = _getSocketByName(toNode.inputs, toSockName)
+                    toSock = _getSocketById(toNode.inputs, toSockId)
                     if toSock:
                         editTree.links.new(groupNode.outputs[idx], toSock)
 

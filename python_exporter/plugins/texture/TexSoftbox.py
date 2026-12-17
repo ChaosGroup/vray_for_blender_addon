@@ -6,7 +6,6 @@ import bpy
 
 from vray_blender.lib import plugin_utils, export_utils
 from vray_blender.lib.defs import  ExporterContext, PluginDesc
-from vray_blender.nodes.tools import isVrayNodeTree
 from vray_blender.nodes import color_ramp, utils as NodeUtils
 
 plugin_utils.loadPluginOnModule(globals(), __name__)

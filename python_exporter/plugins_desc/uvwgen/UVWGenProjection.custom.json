@@ -40,10 +40,31 @@
                     "8",
                     "Perspective",
                     "Perspective"
+                ],
+                [
+                    "15",
+                    "Object",
+                    "Object"
                 ]
             ],
+            "items_hidden_unless_set": ["15"],
             "type": "ENUM",
             "ui": {}
+        },
+        {
+            "attr": "projection_camera",
+            "type": "TEMPLATE",
+            "desc": "Camera to project the texture from. When empty, the render camera is used",
+            "options": {
+                "template": {
+                    "type": "templateSingleObjectSelect",
+                    "custom_exporter": true,
+                    "args": {
+                        "collection": "objects",
+                        "filter_function": "filters.filterCameras"
+                    }
+                }
+            }
         },
         {
             "attr": "u_angle",
@@ -90,6 +111,11 @@
                         "name": "type"
                     },
                     {
+                        "name": "projection_camera",
+                        "label": "Camera",
+                        "visible": {"cond": "::type=8"}
+                    },
+                    {
                         "name": "object_space"
                     }
                 ]
@@ -106,6 +132,11 @@
                 "attrs": [
                     {
                         "name": "type"
+                    },
+                    {
+                        "name": "projection_camera",
+                        "label": "Camera",
+                        "visible": {"cond": "::type=8"}
                     },
                     {
                         "name": "object_space",

@@ -49,7 +49,7 @@ def get_stdosl_path():
 
     return ''
 
-def update_script_node(node, report):
+def update_script_node(node):
 
     if node.mode == "INTERNAL":
         script = saveShaderScript(node.script)

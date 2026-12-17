@@ -157,7 +157,7 @@ class VRayScatterBackend(ScatterComputeBackend):
             try:
                 status, errorText = replies.get(timeout=_PRESET_READ_TIMEOUT)
             except queue.Empty:
-                raise RuntimeError(f"Timed out after {_PRESET_READ_TIMEOUT}s reading '{filePath}'")
+                raise RuntimeError(f"Timed out after {_PRESET_READ_TIMEOUT}s reading '{filePath}'") from None
 
             if status != ScatterResult.STATUS_OK:
                 raise RuntimeError(errorText or f"Failed to read '{filePath}'")
@@ -559,7 +559,8 @@ class VRayScatterBackend(ScatterComputeBackend):
             points = curves.get(attr, [])
             self._setVectorList(scatterName, attr, [c for p in points for c in p])
             self._pluginUtils.updateValue(self._renderer, scatterName, attr + "_interp",
-                                          scatter_params.FALLOFF_INTERP_LINEAR)
+                                          curves.get(attr + "_interp",
+                                                     scatter_params.FALLOFF_INTERP_LINEAR))
 
     def _reapUnusedResources(self, scatterId: str, usedPlugins: set):
         """ Remove the plugins this scatter built on a previous request and no longer references.

@@ -12,20 +12,13 @@
 # never went through the old export has no look to keep and gets the new behavior.
 
 import bpy
-from vray_blender.utils.upgrade_scene import isImportScopeActive, scopedForUpgrade
-from vray_blender.version import getSceneVersionString
-
-
-def _savedWithVRay(scene):
-    # Only the active scene is stamped on save; on a full load it speaks for the whole file.
-    return bool(getSceneVersionString(scene)) or \
-        (not isImportScopeActive() and bool(getSceneVersionString()))
+from vray_blender.utils.upgrade_scene import savedWithVRay, scopedForUpgrade
 
 
 def _scenesToUpgrade():
     for scene in scopedForUpgrade(bpy.data.scenes):
         units = scene.unit_settings
-        if units.system != 'NONE' and units.scale_length != 1.0 and _savedWithVRay(scene):
+        if units.system != 'NONE' and units.scale_length != 1.0 and savedWithVRay(scene):
             yield scene
 
 

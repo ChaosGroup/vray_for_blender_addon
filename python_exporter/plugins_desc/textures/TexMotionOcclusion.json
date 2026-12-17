@@ -1,6 +1,6 @@
 
 {
-    "Desciption" : "TexMotionOcclusion",
+    "Description" : "TexMotionOcclusion",
     "ID" : "TexMotionOcclusion",
     "Name" : "Motion Occlusion",
     "Parameters" : 

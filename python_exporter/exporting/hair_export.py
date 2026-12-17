@@ -7,7 +7,6 @@ import itertools
 import math
 import numpy as np
 
-from vray_blender.exporting import tools
 from vray_blender.lib.defs import AttrPlugin, ExporterBase, ExporterContext
 from vray_blender.lib.names import Names
 from vray_blender.exporting.plugin_tracker import getObjTrackId
@@ -60,7 +59,7 @@ class HairExporter(ExporterBase):
         if not exportGeometry:
             return AttrPlugin(uniqueName)
 
-        if (totalPoints := len(curves.points)) == 0:
+        if len(curves.points) == 0:
             # Curves without points (the curves object is empty), nothing to export
             return AttrPlugin()
 
@@ -132,6 +131,10 @@ class HairExporter(ExporterBase):
         data.fadeWidth      = vrayFur.make_thinner
         data.widthsInPixels = vrayFur.widths_in_pixels
         data.useHairBSpline = pset.use_hair_bspline
+
+        if evaluatedObj in self.objectsWithTempMeshes:
+            # to_mesh() frees the object's previous temp mesh, which an async geometry export may still be reading.
+            vray.finishExport(self.renderer, False)
 
         objMesh = evaluatedObj.to_mesh(preserve_all_data_layers=True, depsgraph=self.dg)
         if objMesh:

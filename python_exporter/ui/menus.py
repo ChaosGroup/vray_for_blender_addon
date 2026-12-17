@@ -11,7 +11,7 @@ from vray_blender import debug
 from vray_blender import features
 from vray_blender.features import Feature
 from vray_blender.engine.renderer_ipr_viewport import VRayRendererIprViewport
-from vray_blender.lib import blender_utils, lib_utils
+from vray_blender.lib import blender_utils, lib_utils, night_sky
 from vray_blender.nodes.operators.import_file import importProxyFromMeshFile
 from vray_blender.nodes import tree_defaults
 from vray_blender.nodes import utils as NodesUtils
@@ -23,6 +23,9 @@ from vray_blender.vray_tools import vray_proxy
 from vray_blender.exporting.tools import GEOMETRY_OBJECT_TYPES, MESH_OBJECT_TYPES
 from vray_blender.exporting.update_tracker import UpdateFlags, UpdateTarget, UpdateTracker
 from vray_blender.plugins.geometry.VRayDecal import createDecalObject, generateDecalPreviewMesh
+from vray_blender.plugins.geometry.GeomEnmesh import TILING_CROP_BOX, createEnmeshObject, filterEnmeshRefObject, \
+                                                     filterEnmeshSourceObject, fitCropBoxToObjects, \
+                                                     generateEnmeshPreviewMesh
 from vray_blender.proxy import VRAY_SCENE_FILTER_GLOB, VRAY_PROXY_FILTER_GLOB
 
 from vray_blender.bin import VRayBlenderLib as vray
@@ -244,6 +247,17 @@ class VRAY_OT_add_object_vray_light_sphere(VRAY_OT_add_object_vray_light):
         self.lightName = "VRaySphereLight"
 
 
+class VRAY_OT_add_object_vray_light_cylinder(VRAY_OT_add_object_vray_light):
+    bl_idname = "vray.add_object_vray_light_cylinder"
+    bl_label = "V-Ray Cylinder Light"
+    bl_description = "V-Ray Cylinder Light"
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.lightType = "CYLINDER"
+        self.lightName = "VRayCylinderLight"
+
+
 class VRAY_OT_add_object_vray_light_spot(VRAY_OT_add_object_vray_light):
     bl_idname = "vray.add_object_vray_light_spot"
     bl_label = "V-Ray Spot Light"
@@ -267,6 +281,9 @@ class VRAY_OT_add_object_vray_light_sun_base(VRAY_OT_add_object_vray_light):
     # Base class for sun objects creation.
     # It must be a separate, unregistered operator class,
     # or the derived operators will not be executed.
+
+    def _initLight(self, light: bpy.types.Light):
+        night_sky.setLocalDateTime(light.vray.SunLight)
 
     def _createSunAndTarget(self, collectionName="VRaySunLight"):
         from math import radians
@@ -329,6 +346,7 @@ class VRAY_OT_add_object_vray_sun_sky(VRAY_OT_add_object_vray_light_sun_base):
         world = context.scene.world
         
         _, lightObject = self._createSunAndTarget("VRaySunSky")
+        blender_utils.selectObject(lightObject)
         self.setAddedObject(lightObject)
 
         if not world.vray.is_vray_class:
@@ -398,6 +416,7 @@ def getLightAddOperators():
     return (
         VRAY_OT_add_object_vray_light_rect,
         VRAY_OT_add_object_vray_light_sphere,
+        VRAY_OT_add_object_vray_light_cylinder,
         VRAY_OT_add_object_vray_light_dome,
         VRAY_OT_add_object_vray_light_mesh,
         VRAY_OT_add_object_vray_light_ies,
@@ -446,6 +465,9 @@ def addVRayLightsToMenu(self, context):
 _LIGHT_ADJUST_ATTRS = {
     'LightAmbient'    : (('intensity',            "Light Intensity",            0.01, True),
                          ('shadowRadius',         "Shadow Radius",              0.01, False)),
+    'LightCylinder'   : (('intensity',            "Light Intensity",            0.01, True),
+                         ('length',               "Light Length",               0.01, False),
+                         ('radius',               "Light Radius",               0.01, False)),
     'LightDome'       : (('intensity',            "Light Intensity",            0.01, True),),
     'LightIES'        : (('power',                "Light Power",                10.0, False),
                          ('ies_light_diameter',   "Light Diameter",             0.01, False)),
@@ -758,7 +780,9 @@ class VRAY_OT_add_object_proxy(VRayOperatorBase):
     
     def draw(self, context):
         layout = self.layout
-        
+        layout.use_property_split = True
+        layout.use_property_decorate = False
+
         # If the scene has not been saved yet, we cannot use relative paths
         if not blender_utils.isDefaultScene():
             layout.prop(self, 'relpath')
@@ -862,6 +886,83 @@ class VRAY_OT_add_object_decal(VRayAddObjectMixin, VRayOperatorBase):
     def execute(self, context):
         obj = createDecalObject(context)
         generateDecalPreviewMesh(obj)
+        blender_utils.selectObject(obj)
+        self.setAddedObject(obj)
+
+        return {'FINISHED'}
+
+
+class VRAY_OT_add_object_enmesh(VRayAddObjectMixin, VRayOperatorBase):
+    """ Add a V-Ray Enmesh object to the scene. """
+
+    bl_idname = "vray.add_object_enmesh"
+    bl_label = "Add V-Ray Enmesh"
+    bl_description = "Add V-Ray Enmesh object, tiling the selected objects over the active one. " \
+                     "A single selected object is taken as the reference geometry"
+    bl_options = { 'REGISTER', 'UNDO' }
+
+    hide_references: bpy.props.BoolProperty(
+        name="Hide References",
+        description="Hide the reference objects from render, so that only their tiles render",
+        default=True
+    )
+
+    hide_source: bpy.props.BoolProperty(
+        name="Hide Surface",
+        description="Hide the surface from render, so that only the tiles covering it render",
+        default=False
+    )
+
+    fit_crop_box: bpy.props.BoolProperty(
+        name="Frame to References",
+        description="Move and size the crop box to enclose the reference objects",
+        default=True
+    )
+
+    def draw(self, context: bpy.types.Context):
+        # Unlike the parameters of VRAY_PT_add_object_params, these are the operator's own, which
+        # the redo panel is meant to re-run it with.
+        layout = self.layout
+        layout.prop(self, 'hide_references')
+        layout.prop(self, 'hide_source')
+        layout.prop(self, 'fit_crop_box')
+
+    def execute(self, context):
+        # Collect the selection first - selecting the new enmesh below replaces it. As in Blender's
+        # "selected to active" operators, the active object is the target - the surface tiled over -
+        # when other objects are selected too. Only objects the pickers would accept are taken.
+        activeObj = context.active_object
+        selected = context.selected_objects
+        sourceObj = None
+
+        if (len(selected) > 1) and (activeObj in selected) and filterEnmeshSourceObject(activeObj):
+            sourceObj = activeObj
+
+        refObjects = [o for o in selected if (o != sourceObj) and filterEnmeshRefObject(o)]
+
+        obj = createEnmeshObject(context)
+        propGroup = obj.data.vray.GeomEnmesh
+
+        # Tile at the size the references were modeled at, whatever the scale of the source's UVs.
+        # The property defaults to V-Ray's own repeat count, which older scenes rely on.
+        propGroup.tiling_mode = TILING_CROP_BOX
+
+        for refObj in refObjects:
+            propGroup.ref_objects.addListItem(context, refObj)
+            if self.hide_references:
+                refObj.hide_render = True
+
+        if sourceObj is not None:
+            propGroup.source_object.boundPropObj = sourceObj
+            if self.hide_source:
+                sourceObj.hide_render = True
+
+        # Start with the crop box wrapped around the reference objects, the way it is normally
+        # used - it defines which part of them is tiled over the surface.
+        if self.fit_crop_box:
+            fitCropBoxToObjects(obj, refObjects)
+
+        generateEnmeshPreviewMesh(obj)
         blender_utils.selectObject(obj)
         self.setAddedObject(obj)
 
@@ -1034,6 +1135,7 @@ def getMenuLightAddOperators():
     return (
         VRAY_OT_add_object_vray_light_rect,
         VRAY_OT_add_object_vray_light_sphere,
+        VRAY_OT_add_object_vray_light_cylinder,
         VRAY_OT_add_object_vray_light_dome,
         VRAY_OT_add_object_vray_light_mesh,
         VRAY_OT_add_object_vray_light_ies,
@@ -1093,6 +1195,8 @@ class VRAY_MT_add(bpy.types.Menu):
         layout.operator(VRAY_OT_add_object_fur.bl_idname, text="V-Ray Fur", icon_value=icons.getUIIcon(VRAY_OT_add_object_fur))
         layout.operator(VRAY_OT_add_object_decal.bl_idname, text="V-Ray Decal", icon_value=icons.getUIIcon(VRAY_OT_add_object_decal))
         layout.operator(VRAY_OT_add_object_infinite_plane.bl_idname, text="V-Ray Infinite Plane", icon_value=icons.getUIIcon(VRAY_OT_add_object_infinite_plane))
+        if features.isEnabled(Feature.ENMESH):
+            layout.operator(VRAY_OT_add_object_enmesh.bl_idname, text="V-Ray Enmesh", icon_value=icons.getUIIcon(VRAY_OT_add_object_enmesh))
         addChaosScatterToMenu(layout)
 
 
@@ -1131,7 +1235,7 @@ _originalAddMenuDraw = None
 
 
 def _patchedAddMenuDraw(self, context):
-    _originalAddMenuDraw(_MenuWithLayout(self, _AddMenuLayout(self.layout)), context)
+    _originalAddMenuDraw(_MenuWithLayout(self, _AddMenuLayout(self.layout)), context)  # type: ignore[call-arg]
 
 
 def register_add_menu_draw():
@@ -1171,7 +1275,7 @@ def topbar_render_draw(self, context):
         layout.separator()
         layout.operator(VRAY_OT_open_vfb.bl_idname, icon_value=icons.getUIIcon(VRAY_OT_open_vfb))
     else:
-        original_topbar_render_draw(self, context)
+        original_topbar_render_draw(self, context)  # type: ignore[call-arg]
 
 
 
@@ -1195,6 +1299,7 @@ def getRegClasses():
         VRAY_OT_add_object_decal,
         VRAY_OT_add_object_infinite_plane,
         VRAY_OT_add_object_perfect_sphere,
+        VRAY_OT_add_object_enmesh,
         VRAY_OT_select_camera,
         VRAY_OT_camera_lock_unlock_view,
         VRAY_MT_add,
@@ -1208,6 +1313,7 @@ def getRegClasses():
 # Classes registered only when their feature flag is enabled.
 _GATED_CLASSES = {
     VRAY_OT_add_object_splat: Feature.GAUSSIAN_SPLATS,
+    VRAY_OT_add_object_enmesh: Feature.ENMESH,
 }
 
 

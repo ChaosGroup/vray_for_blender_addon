@@ -4,9 +4,7 @@
 
 import bpy
 import sys
-import math
 from pathlib import Path
-from typing import Optional
 
 from vray_blender.lib import blender_utils
 from vray_blender.lib import settings_defs as defs
@@ -104,7 +102,7 @@ def _frameRange(start: int, end: int, step: int) -> list[int]:
     return list(range(start, end + 1, max(step, 1)))
 
 
-def getAnimationFrames(scene: bpy.types.Scene, viewLayerName: str = "") -> (list[int] | None, str | None):
+def getAnimationFrames(scene: bpy.types.Scene, viewLayerName: str = "") -> tuple[list[int] | None, str | None]:
     """ Returns (frames, errMsg) - the frames to render for a normal (non-vrscene-export)
         animation render job. Uses use_frame_range to choose between the scene frame range and
         a custom frame list expression. Filters by the view layer's enabled state when
@@ -167,6 +165,9 @@ class CommonSettings:
         self.calculateInstancerVelocity   = vrayExporter.calculate_instancer_velocity
         self.useSubsurfToOsd              = vrayExporter.subsurf_to_osd
         self.autoSaveRender               = vrayExporter.auto_save_render
+        self.useBlenderOutput             = vrayExporter.useBlenderOutput() and self._isProdRenderJob()
+        # This job is one frame of an animation that Blender drives while V-Ray saves the output
+        self.blenderDrivesAnimation       = False
         self.exportMeshes                 = True
         self.selectedObjects              = set()
 
@@ -186,7 +187,7 @@ class CommonSettings:
 
 
     def _updateRenderMode(self):
-        self.renderMode = self._getRenderMode()
+        self.renderMode = self.getRenderMode(self._interactive)
         self.isGpu = self.renderMode not in (defs.RenderMode.Production, defs.RenderMode.RtCpu)
 
         self.vfbFlags = defs.VfbFlags.NoFlags
@@ -212,6 +213,11 @@ class CommonSettings:
         prodRenderer = VRayRenderEngine.prodRenderer
         return prodRenderer and prodRenderer.renderMode == ProdRenderMode.CLOUD_SUBMIT
 
+    def _isProdRenderJob(self):
+        """ True for a render job, False for exports and Vantage renders """
+        from vray_blender.engine.renderer_prod import VRayRendererProd
+        return VRayRendererProd.renderMode == ProdRenderMode.RENDER
+
     def _updateAnimation(self):
         isProductionRendering=not (self.isPreview or self._interactive or self.vrayExporter.isBakeMode)
 
@@ -222,13 +228,25 @@ class CommonSettings:
             animSettings = blender_utils.getVRayPreferences().animationSettingsVrsceneExport
             vrsceneExport = self.exportOnly and not self.isCloudSubmit()
 
-            if self.forceAnimationMode != 'AUTO':
+            if self.useBlenderOutput:
+                # Blender drives the animation and renders one frame per job
+                animationMode = 'FRAME'
+            elif self.forceAnimationMode != 'AUTO':
                 animationMode = self.forceAnimationMode
             elif vrsceneExport:
                 if animSettings.exportAnimation:
                     animationMode = 'ANIMATION'
             else:
                 animationMode = self.vrayExporter.animation_mode
+
+            if (animationMode == 'ANIMATION') and self._isProdRenderJob():
+                if errMsg := self.vrayExporter.fileOutputFramesError():
+                    raise Exception(errMsg)
+
+                if self.vrayExporter.blenderDrivesAnimation():
+                    # Blender renders one frame per job, so the compositor runs for every frame
+                    animationMode = 'FRAME'
+                    self.blenderDrivesAnimation = True
 
             if animationMode == 'ANIMATION':
                 assert self.viewLayerName, "Rendering animation without view layer information"
@@ -273,7 +291,7 @@ class CommonSettings:
         self.mbSamples = mbSettings.geom_samples
 
         if self.exportOnly:
-            allCameras = [obj for obj in self.scene.objects if obj.type == 'CAMERA']
+            allCameras: list[bpy.types.Object | None] = [obj for obj in self.scene.objects if obj.type == 'CAMERA']
         else:
             markerCameras = [marker.camera for marker in self.scene.timeline_markers if marker.camera]
             allCameras = markerCameras if markerCameras else [self.scene.camera]
@@ -331,27 +349,27 @@ class CommonSettings:
         self.verbosityLevel = blender_utils.getVRayPreferences().verbose_level
 
 
-    def _getRenderMode(self):
+    def getRenderMode(self, interactive: bool):
 
         deviceType = self.vrayExporter.device_type
         renderMode = defs.RenderMode.Production
 
         match deviceType:
             case 'CPU':
-                renderMode = defs.RenderMode.RtCpu if self._interactive else defs.RenderMode.Production
+                renderMode = defs.RenderMode.RtCpu if interactive else defs.RenderMode.Production
             case 'GPU':
                 if sys.platform == "darwin":
-                    return defs.RenderMode.RtGpuMetal if self._interactive else defs.RenderMode.ProductionGpuMetal
+                    return defs.RenderMode.RtGpuMetal if interactive else defs.RenderMode.ProductionGpuMetal
                 else:
                     match self.vrayExporter.gpu_device_type:
                         case 'RTX':
-                            renderMode = defs.RenderMode.RtGpuOptiX if self._interactive else defs.RenderMode.ProductionGpuOptiX
+                            renderMode = defs.RenderMode.RtGpuOptiX if interactive else defs.RenderMode.ProductionGpuOptiX
                         case 'HIP' if sys.platform == 'win32':
-                            renderMode = defs.RenderMode.RtGpuHIP if self._interactive else defs.RenderMode.ProductionGpuHIP
+                            renderMode = defs.RenderMode.RtGpuHIP if interactive else defs.RenderMode.ProductionGpuHIP
                         case _:
                             # Includes 'CUDA' and 'HIP' on non-Windows hosts (HIP is only
                             # valid on Windows; the value is preserved on other platforms
                             # for round-trip safety but rendered using CUDA).
-                            renderMode = defs.RenderMode.RtGpuCUDA if self._interactive else defs.RenderMode.ProductionGpuCUDA
+                            renderMode = defs.RenderMode.RtGpuCUDA if interactive else defs.RenderMode.ProductionGpuCUDA
 
         return renderMode

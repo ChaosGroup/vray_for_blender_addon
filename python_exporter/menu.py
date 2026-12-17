@@ -10,19 +10,18 @@ import time
 from vray_blender import features
 from vray_blender.features import Feature
 from vray_blender.engine.renderer_ipr_viewport import VRayRendererIprViewport
-from vray_blender.engine.renderer_vantage import (VRayRendererVantageLiveLink, VantageInitStatus, startVantageCheck,
-                                                  getVantageCheckStatus, getVantageStartingSeconds)
+from vray_blender.engine.renderer_ipr_vfb import VRayRendererIprVfb
+from vray_blender.engine.renderer_vantage import VRAY_MT_vantage, VRAY_OT_vantage_live_link, VRAY_OT_vantage_render_animation
 from vray_blender.operators import VRAY_OT_render, VRAY_OT_render_interactive, VRAY_OT_cloud_submit
-from vray_blender.ui.classes import pollEngine, disableLayoutInEditMode
+from vray_blender.lib.engine_utils import pollEngine
+from vray_blender.ui.classes import disableLayoutInEditMode
 from vray_blender.ui.icons import getIcon, getUIIcon
 from vray_blender.lib.sys_utils import activeRendererExists
 from vray_blender.lib.mixin import VRayOperatorBase
-from vray_blender.nodes.importing import convertMaterial, convertLight, convertWorld
-from vray_blender.engine.render_engine import VRayRenderEngine
+from vray_blender.nodes.importing import convertMaterial, convertLight, convertWorld, convertObjectVisibility
 from vray_blender.operators import VRAY_OT_message_box_base
 from vray_blender.ui.community_edition import getLimitedFeatureDescription, drawCELimitedFeatureWarning
 from vray_blender.ui.vray_status import isVRayRunning, isServiceRunning
-from vray_blender.ui.gpu_overlay import tagRedrawView3D
 
 from vray_blender.bin import VRayBlenderLib as vray
 from vray_blender.lib import path_utils, blender_utils
@@ -106,6 +105,7 @@ class VRAY_MT_geometry(bpy.types.Menu):
         vrayFurOp = menus.VRAY_OT_add_object_fur
         vrayDecalOp = menus.VRAY_OT_add_object_decal
         vrayPlaneOp = menus.VRAY_OT_add_object_infinite_plane
+        vrayEnmeshOp = menus.VRAY_OT_add_object_enmesh
 
         enableVrscene = not VRayRendererIprViewport.isActive()
         vraySceneLayout = self.layout.column()
@@ -119,6 +119,8 @@ class VRAY_MT_geometry(bpy.types.Menu):
         menus.drawAddOperator(self.layout, vrayFurOp, "V-Ray Fur")
         menus.drawAddOperator(self.layout, vrayDecalOp, "V-Ray Decal")
         menus.drawAddOperator(self.layout, vrayPlaneOp, "V-Ray Infinite Plane")
+        if features.isEnabled(Feature.ENMESH):
+            menus.drawAddOperator(self.layout, vrayEnmeshOp, "V-Ray Enmesh")
         menus.addChaosScatterToMenu(self.layout)
 
 
@@ -202,6 +204,7 @@ class VRAY_MT_tools(bpy.types.Menu):
         self.layout.operator(VRAY_OT_convert_materials.bl_idname, icon_value=getUIIcon(VRAY_OT_convert_materials))
         self.layout.operator(VRAY_OT_convert_lights.bl_idname)
         self.layout.operator(VRAY_OT_convert_world.bl_idname)
+        self.layout.operator(VRAY_OT_convert_object_properties.bl_idname)
         self.layout.operator(VRAY_OT_make_shadow_catcher.bl_idname, icon_value=getUIIcon(VRAY_OT_make_shadow_catcher))
 
 
@@ -268,13 +271,7 @@ class VRAY_MT_main(bpy.types.Menu):
         layout.separator()
         layout.menu(VRAY_MT_cosmos.bl_idname)
         layout.separator()
-        column = self.layout.column()
-        column.active = not vray.isCommunityEdition()
-        running = VRayRenderEngine.iprRenderer and isinstance(VRayRenderEngine.iprRenderer, VRayRendererVantageLiveLink)
-        if getVantageStartingSeconds() is not None:
-            column.operator(VRAY_OT_vantage_live_link.bl_idname, text="Starting Vantage...", icon='SORTTIME')
-        else:
-            column.operator(VRAY_OT_vantage_live_link.bl_idname, icon = 'CHECKBOX_HLT' if running else 'CHECKBOX_DEHLT')
+        layout.menu(VRAY_MT_vantage.bl_idname)
         layout.separator()
         layout.menu(VRAY_MT_camera.bl_idname)
         layout.menu(VRAY_MT_lights.bl_idname)
@@ -537,9 +534,36 @@ class VRAY_OT_convert_lights(VRayOperatorBase):
         else:
             nativeLights = [l for l in bpy.data.lights if l.vray.light_type == 'BLENDER']
 
-        converted = sum(1 for light in nativeLights if convertLight(light))
+        converted = sum(1 for light in nativeLights if convertLight(light, self))
 
         self.report({'INFO'}, f"Converted {converted} light(s)")
+        return { 'FINISHED' } if converted else { 'CANCELLED' }
+
+
+class VRAY_OT_convert_object_properties(VRayOperatorBase):
+    bl_idname      = "vray.convert_object_properties"
+    bl_label       = "Convert Object Properties"
+    bl_description = "Convert the Cycles ray visibility of objects to V-Ray object properties and light shadow exclusions"
+    bl_options     = { "UNDO", "INTERNAL" }
+
+    selected_only: bpy.props.BoolProperty(
+        name        = "Selected Only",
+        description = "Convert only the selected objects instead of every object in the scene",
+        default     = False,
+    )
+
+    @classmethod
+    def poll(cls, context):
+        return pollEngine(context)
+
+    def execute(self, context):
+        objects = [o for o in context.scene.objects
+                   if o.type in GEOMETRY_OBJECT_TYPES and (o.select_get() or not self.selected_only)]
+        lights = [o for o in context.scene.objects if o.type == 'LIGHT']
+
+        converted = convertObjectVisibility(objects, lights, self)
+
+        self.report({'INFO'}, f"Converted {converted} object(s)")
         return { 'FINISHED' } if converted else { 'CANCELLED' }
 
 
@@ -641,73 +665,6 @@ class VRAY_MT_hidden_search(bpy.types.Menu):
         self.layout.operator(VRAY_OT_revert_shadow_catcher.bl_idname)
 
 
-class VRAY_OT_vantage_live_link(VRayOperatorBase):
-    bl_idname       = "vray.vantage_live_link"
-    bl_label        = "Vantage Live Link"
-    bl_description  = "Vantage Live Link"
-    bl_options      = {'INTERNAL'}
-
-    def draw(self, context):
-        drawCELimitedFeatureWarning(self.layout)
-
-    @classmethod
-    def description(cls, context, properties):
-        return getLimitedFeatureDescription(cls.bl_description)
-
-    def invoke(self, context, event):
-        running = VRayRenderEngine.iprRenderer and (type(VRayRenderEngine.iprRenderer) is VRayRendererVantageLiveLink)
-        if running:
-            from vray_blender.engine  import vfb_event_handler
-            vfb_event_handler.VfbEventHandler.stopVantageLiveLink()
-            return {"FINISHED"}
-
-        if vray.isCommunityEdition():
-            return self.execute(context)
-
-        if not startVantageCheck(blender_utils.getVRayPreferences(context).vantage_host):
-            return {'CANCELLED'}
-
-        # Wait for the check without blocking Blender.
-        wm = context.window_manager
-        self._timer = wm.event_timer_add(0.2, window=context.window)
-        wm.modal_handler_add(self)
-        self._shownSeconds = 0
-        tagRedrawView3D()
-        return {'RUNNING_MODAL'}
-
-    def modal(self, context, event):
-        if event.type != 'TIMER':
-            return {'PASS_THROUGH'}
-        if (status := getVantageCheckStatus()) is None:
-            # Repaint the viewport overlay when its elapsed seconds change.
-            if (seconds := getVantageStartingSeconds()) != self._shownSeconds:
-                self._shownSeconds = seconds
-                tagRedrawView3D()
-            return {'PASS_THROUGH'}
-
-        self.cancel(context)
-        tagRedrawView3D()
-        if status != VantageInitStatus.Success:
-            bpy.ops.vray.message_box('INVOKE_DEFAULT', message=f"Vantage Live Link failed:\n{status.value}", icon='ERROR', width=400)
-            return {'CANCELLED'}
-
-        return self.execute(context)
-
-    def cancel(self, context):
-        context.window_manager.event_timer_remove(self._timer)
-
-    def execute(self, context: bpy.types.Context):
-        if not vray.isCommunityEdition():
-            from vray_blender.engine  import vfb_event_handler
-            vfb_event_handler.VfbEventHandler.stopViewportRender()
-            vfb_event_handler.VfbEventHandler.stopInteractiveRender()
-            vfb_event_handler.VfbEventHandler.startVantageLiveLink()
-        else:
-            return context.window_manager.invoke_popup(self, width=400)
-
-        return { 'FINISHED' }
-
-
 class VRAY_OT_open_vfb(VRayOperatorBase):
     bl_idname       = "vray.open_vfb"
     bl_label        = "V-Ray VFB"
@@ -722,6 +679,9 @@ class VRAY_OT_open_vfb(VRayOperatorBase):
         vray.updateScenePath(path_utils.getScenePath())
         vray.openVFB()
         vray.setVfbOnTop(vfbAlwaysOnTop)
+
+        # The startup scene gets no load_post, so its cameras may not be in the dropdown yet.
+        VRayRendererIprVfb.pushCameraSelectionItems(force=True)
 
         return {'FINISHED'}
 
@@ -814,7 +774,7 @@ _originalTopbarDraw = None
 
 
 def _patchedTopbarDraw(self, context):
-    _originalTopbarDraw(_TopbarMenu(self, _TopbarLayout(self.layout)), context)
+    _originalTopbarDraw(_TopbarMenu(self, _TopbarLayout(self.layout)), context)  # type: ignore[call-arg]
 
 
 def _drawExportAsVrayFileMenuItem(self, context):
@@ -843,9 +803,11 @@ def _getRegClasses():
         VRAY_OT_convert_materials,
         VRAY_OT_convert_lights,
         VRAY_OT_convert_world,
+        VRAY_OT_convert_object_properties,
         VRAY_OT_make_shadow_catcher,
         VRAY_OT_revert_shadow_catcher,
         VRAY_OT_vantage_live_link,
+        VRAY_OT_vantage_render_animation,
         VRAY_OT_open_vfb,
         VRAY_OT_show_about_dialog,
         VRAY_OT_show_account_status,
@@ -855,6 +817,7 @@ def _getRegClasses():
         VRAY_MT_lights,
         VRAY_MT_geometry,
         VRAY_MT_cosmos,
+        VRAY_MT_vantage,
         VRAY_MT_cloud_services,
         VRAY_MT_tools,
         VRAY_MT_object_context,

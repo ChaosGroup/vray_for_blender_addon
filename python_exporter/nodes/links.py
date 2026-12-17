@@ -15,6 +15,7 @@ from vray_blender.nodes.utils import (
     getNodeByType,
     getVrayPropGroup,
     isAutoConnectEnabled,
+    isLinkHandlingSkipped,
     getMaterialWrapperSocket,
 )
 from vray_blender import debug
@@ -184,7 +185,7 @@ def checkAndRemoveNewlyCreatedLink(link: bpy.types.NodeLink):
     return None
 
 
-def vrayNodeInsertLink(node: bpy.types.Node, link: bpy.types.NodeLink, customInsertLinkCallback: Callable[[bpy.types.NodeLink], None] = None):
+def vrayNodeInsertLink(node: bpy.types.Node, link: bpy.types.NodeLink, customInsertLinkCallback: Callable[[bpy.types.NodeLink], None] | None = None):
     """ Handler for node link creation callback.
 
         This insert_link callback is registered in VRayNodeBase and calls this
@@ -192,7 +193,8 @@ def vrayNodeInsertLink(node: bpy.types.Node, link: bpy.types.NodeLink, customIns
     """
     assert type(link) is bpy.types.NodeLink
 
-    if node != link.to_node:
+    # Nothing would handle the recorded link, see isLinkHandlingSkipped().
+    if node != link.to_node or isLinkHandlingSkipped():
         return
 
     # Defer processing of the newly created link to VRayNodeBase.update(). At this point the
@@ -270,6 +272,8 @@ def isConnectionAllowed(fromSocket: bpy.types.NodeSocket, toSocket: bpy.types.No
         return False
     if (fromSocket.bl_idname == 'VRaySocketEffectOutput'
             and _sockType(toSocket) != 'VRaySocketEffect'):
+        return False
+    if (_sockType(toSocket) == 'VRaySocketVolume') != (fromSocket.bl_idname == 'VRaySocketVolumeOutput'):
         return False
     # Light Mix and the Denoiser each have their own socket on the channels container, fed only
     # by the matching output type. That also keeps them out of the numbered 'Channel N' slots,
@@ -390,6 +394,11 @@ def autoConnectNode(node: bpy.types.Node):
                 if outlinesSock and not outlinesSock.is_linked:
                     if sourceSocket := node.outputs.get("BRDF"):
                         ntree.links.new(sourceSocket, outlinesSock)
+            elif getattr(node, 'vray_type', '') == 'VOLUME':
+                volumeSock = outputNode.inputs.get("Volume")
+                if volumeSock and not volumeSock.is_linked:
+                    if sourceSocket := node.outputs.get("Volume"):
+                        ntree.links.new(sourceSocket, volumeSock)
             else:
                 targetSocket = outputNode.inputs.get("Material")
                 autoLinkSocket = None

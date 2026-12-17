@@ -1,6 +1,6 @@
 
 {
-    "Desciption" : "BSDFPointParticle",
+    "Description" : "BSDFPointParticle",
     "ID" : "BSDFPointParticle",
     "Name" : "Point Particle",
     "Parameters" : 

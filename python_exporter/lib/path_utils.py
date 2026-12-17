@@ -85,9 +85,10 @@ def getPreviewDir():
     return createDirectory(previewDir)
 
 
-def getV4BTempDir():
+def getV4BTempDir(create=True):
     tempPath = os.path.join(bpy.app.tempdir, "vray_blender")
-    os.makedirs(tempPath, exist_ok=True)
+    if create:
+        os.makedirs(tempPath, exist_ok=True)
     return tempPath
 
 
@@ -393,10 +394,19 @@ def formatResourcePath(path: str, allowRelative: bool, library=None):
 
 
 def tryGetRelativePath(path: str):
-    """ Return the relative path or None if such cannot be constructed. """
+    """ Return the relative path or None if such cannot be constructed.
+
+        The .blend has to be saved, because there is nothing to be relative to otherwise.
+        bpy.path.relpath does not check: with an empty bpy.data.filepath it falls through to
+        os.path.relpath(path, ''), which anchors to the process working directory and returns
+        a '//../..' chain pointing wherever Blender happens to have been started from.
+    """
+    if not bpy.data.filepath:
+        return None
     try:
         return bpy.path.relpath(path)
     except ValueError:
+        # A path on another drive has no relative form.
         return None
 
 

@@ -118,11 +118,10 @@ def drawIncludeExclude(context: bpy.types.Context, layout: bpy.types.UILayout):
 
     col = layout.column()
     col.active = col.enabled = vrayLight.include_exclude != '0'
-    col.prop(vrayLight, 'illumination_shadow', text="From")
 
     VRayObjectSelector.drawSelectorUI(vrayLight.objectList, context, col,
                                       dataProvider=context.scene, dataProperty='objects',
-                                      listLabel='Objects List')
+                                      listLabel='Objects List', listType='VRAY_UL_LightLinkList')
 
 
 class VRAY_PT_include_exclude(classes.VRayLampPanel):

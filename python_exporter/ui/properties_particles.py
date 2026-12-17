@@ -21,13 +21,14 @@ class VRAY_PT_hair(classes.VRayParticlePanel):
 
     def draw(self, context):
         layout = self.layout
+        layout.use_property_split = True
+        layout.use_property_decorate = False
 
         particle_settings = context.particle_system.settings
 
         VRayFur = particle_settings.vray.VRayFur
 
-        split = layout.split()
-        col = split.column()
+        col = layout.column()
         col.prop(VRayFur, 'width')
         col.prop(VRayFur, 'widths_in_pixels')
         col.prop(VRayFur, 'make_thinner')
@@ -46,9 +47,8 @@ def register():
     for member in dir(properties_particle):
         subclass = getattr(properties_particle, member)
         try:
-            for compatEngine in classes.VRayEngines:
-                subclass.COMPAT_ENGINES.add(compatEngine)
-        except:
+            subclass.COMPAT_ENGINES.add(classes.VRAY_RENDER_ENGINE)
+        except Exception:
             pass
     del properties_particle
 
@@ -61,9 +61,8 @@ def unregister():
     for member in dir(properties_particle):
         subclass = getattr(properties_particle, member)
         try:
-            for compatEngine in classes.VRayEngines:
-                subclass.COMPAT_ENGINES.remove(compatEngine)
-        except:
+            subclass.COMPAT_ENGINES.remove(classes.VRAY_RENDER_ENGINE)
+        except Exception:
             pass
     del properties_particle
 

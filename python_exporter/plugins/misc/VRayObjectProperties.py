@@ -3,13 +3,17 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 from vray_blender.lib import plugin_utils, export_utils
-from vray_blender.lib.defs import PluginDesc, AttrPlugin
+from vray_blender.lib.defs import PluginDesc
 from vray_blender.nodes import utils as NodesUtils
 from vray_blender.nodes import tree_defaults
 
-from vray_blender.bin import VRayBlenderLib as vray
 
 plugin_utils.loadPluginOnModule(globals(), __name__)
+
+
+# Where the object output of a V-Ray Enmesh tree is placed, out of view in the node editor. The
+# enmesh export reads only the object properties nodes from the tree, which this panel manages.
+_ENMESH_OUTPUT_LOCATION = (-10000.0, -10000.0)
 
 
 def _propSetter(propGroup, pluginName, locationY, useProp):
@@ -31,7 +35,11 @@ def _propSetter(propGroup, pluginName, locationY, useProp):
         # as the getter function already handles this logic, and "useProp" will be the inverse of its return value.
         if useProp:
             if not objOutput:
-                objOutput = objTree.nodes.new(f"VRayNodeObjectOutput")
+                objOutput = objTree.nodes.new("VRayNodeObjectOutput")
+
+            if obj.vray.isVRayEnmesh:
+                # The properties nodes are placed next to the output, so they go out of view too.
+                objOutput.location = _ENMESH_OUTPUT_LOCATION
 
             propNode = objTree.nodes.new(f"VRayNodeObject{pluginName}Props")
             propNode.location.x = objOutput.location.x - 200

@@ -15,7 +15,7 @@
 import hashlib
 import threading
 import time
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 import numpy as np
 
@@ -51,7 +51,7 @@ _inFlight = None      # _InFlight of the running job
 _renderer = 0
 _cbSampled = None     # current job's callback (the native call holds its own strong ref)
 _pumping = False      # reentrancy guard: _finishJob calls pump which may call _finishJob
-_strandedResult = None  # (storeKey, image) the callback thread could not hand to the main thread
+_strandedResult: tuple[str, Any] | None = None  # (storeKey, image) the callback thread could not hand to the main thread
 _strandedLock = threading.Lock()
 _warnedUnavailable = False
 
@@ -153,7 +153,7 @@ def subtreeHash(vnode: bpy.types.Node) -> str:
 
         if node.bl_idname == 'VRayNodeMetaImageTexture':
             image = node.texture.image if getattr(node, 'texture', None) else None
-            digest.update(f"{image.name}|{image.filepath}".encode() if image else b'noimg')
+            digest.update(f"{image.name}|{image.filepath}|{image.source}".encode() if image else b'noimg')
 
         if (tex := getattr(node, 'texture', None)) and getattr(tex, 'color_ramp', None):
             ramp = tex.color_ramp
@@ -528,7 +528,7 @@ def _startJob(storeKey, ownerKind, ownerName, groupName, nodeName, attrName, res
     except _TransientJobError:
         raise
     except Exception as ex:
-        raise _TransientJobError(f"bake renderer unavailable: {ex}")
+        raise _TransientJobError(f"bake renderer unavailable: {ex}") from ex
 
     exporterCtx = _makeExporterContext(_renderer)
     nodeCtx = NodeContext(exporterCtx, bpy.context.scene, bpy.data, _renderer)
