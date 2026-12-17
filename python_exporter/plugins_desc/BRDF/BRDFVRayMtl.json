@@ -1,6 +1,6 @@
 
 {
-    "Desciption" : "BRDFVRayMtl",
+    "Description" : "BRDFVRayMtl",
     "ID" : "BRDFVRayMtl",
     "Name" : "V Ray Mtl",
     "Parameters" : 
@@ -722,6 +722,14 @@
             "attr" : "refract_thin_walled",
             "default" : false,
             "desc" : "True to enable thin-walled refraction",
+            "type" : "BOOL",
+            "ui" : {}
+        },
+        
+        {
+            "attr" : "refract_energy_preservation",
+            "default" : false,
+            "desc" : "true to preserve energy for glossy refraction by pushing back invalid rays and applying the corresponding probability correction; off by default for compatibility with older scenes",
             "type" : "BOOL",
             "ui" : {}
         },

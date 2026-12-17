@@ -6,7 +6,6 @@
 from vray_blender.lib.blender_utils import setShadowAttr, getShadowAttr
 from vray_blender.lib import plugin_utils, export_utils
 from vray_blender.lib.defs import PluginDesc, ExporterContext
-from vray_blender.bin import VRayBlenderLib as vray
 
 plugin_utils.loadPluginOnModule(globals(), __name__)
 

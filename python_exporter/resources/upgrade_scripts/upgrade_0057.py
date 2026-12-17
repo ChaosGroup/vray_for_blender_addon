@@ -8,27 +8,13 @@
 # The one such condition is BRDFVRayMtl's Coat Anisotropy, which is disabled while Coat Amount is 0.
 # Evaluate the conditions on the nodes saved before version 57.
 
-import bpy
-
-from vray_blender.utils.upgrade_scene import scopedForUpgrade
+from vray_blender.utils.upgrade_scene import scopedForUpgrade, vrayNodeTrees
 
 _PLUGIN_TYPE = 'BRDFVRayMtl'
 
-# Collections whose datablocks can own a V-Ray node tree.
-_TREE_OWNERS = ('materials', 'worlds', 'objects', 'lights', 'cameras', 'node_groups')
-
-
-def _trees(collections):
-    for name in _TREE_OWNERS:
-        for db in collections(getattr(bpy.data, name)):
-            # A node group is itself the tree; the others own one.
-            tree = db if isinstance(db, bpy.types.NodeTree) else getattr(db, 'node_tree', None)
-            if tree is not None:
-                yield tree
-
 
 def _vrayMtlNodes(collections):
-    for tree in _trees(collections):
+    for tree in vrayNodeTrees(collections):
         for node in tree.nodes:
             if getattr(node, 'vray_plugin', '') == _PLUGIN_TYPE:
                 yield node

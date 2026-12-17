@@ -3,11 +3,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 import bpy
-from vray_blender.utils.upgrade_scene import scopedForUpgrade
-
-from mathutils import Vector
 import numpy as np
 
+from vray_blender.utils.upgrade_scene import scopedForUpgrade
 from vray_blender import debug
 from vray_blender.exporting.tools import isObjectVrayScene
 from vray_blender.resources.upgrade_scripts.upgrade_0027 import computeBasisMatrix
@@ -27,7 +25,6 @@ def arrayFromMeshVertices(mesh: bpy.types.Mesh):
 def run():
     for obj in scopedForUpgrade(bpy.data.objects):
         if isObjectVrayScene(obj):
-            from mathutils import Matrix
             import vray_blender.vray_tools.vray_proxy as proxy
             from vray_blender.exporting.tools import mat4x4ToTuple
 

@@ -11,7 +11,6 @@ from vray_blender.lib.mixin import VRayNodeBase
 from vray_blender.nodes.sockets import addInput
 from vray_blender.nodes.utils import findDataObjFromNode, addInputs
 from vray_blender.plugins import getPluginModule, addAttributes
-from vray_blender.plugins.geometry.VRayDecal import drawDecalAspectRatioButtons
 from vray_blender.nodes.nodes import vrayNodeUpdate
 from vray_blender.exporting.update_tracker import UpdateTracker
 
@@ -73,7 +72,9 @@ class VRayNodeFurOutput(VRayNodeBase):
         # Inherit the object's classic fur settings (reverse of free()), so replacing the node
         # keeps the settings free() saved instead of resetting them to the plugin defaults.
         if obj := self._furObject():
+            from vray_blender.nodes.group.node_copy import moveAnimationToNode
             copyPropGroupValues(obj.data.vray.GeomHair, self.GeomHair, getPluginModule('GeomHair'))
+            moveAnimationToNode(obj.data, self)
 
     def draw_buttons_ext(self, context, layout):
         classes.drawPluginUI(context, layout, self.GeomHair, getPluginModule('GeomHair'), self)
@@ -105,7 +106,9 @@ class VRayNodeDecalOutput(VRayNodeBase):
         addInputs(self, getPluginModule('VRayDecal'))
         # Inherit the object's classic decal settings (mirrors fur; reverse of free()).
         if obj := self._decalObject():
+            from vray_blender.nodes.group.node_copy import moveAnimationToNode
             copyPropGroupValues(obj.data.vray.VRayDecal, self.VRayDecal, getPluginModule('VRayDecal'))
+            moveAnimationToNode(obj.data, self)
 
     def draw_buttons_ext(self, context, layout):
         classes.drawPluginUI(context, layout, self.VRayDecal, getPluginModule('VRayDecal'), self)
@@ -181,6 +184,7 @@ class VRayNodeOutputMaterial(VRayNodeBase):
     def init(self, context):
         addInput(self, 'VRaySocketMtl', "Material")
         addInput(self, 'VRaySocketBRDF', "Outlines", 'outlines')
+        addInput(self, 'VRaySocketVolume', "Volume", 'volume')
 
     def _drawMaterialOption(self, context, layout, propGroup, pluginType, label):
         panelUniqueId = draw_utils.panelStateId(self, pluginType)

@@ -114,22 +114,69 @@ def sampleCurve(node) -> list:
     return points
 
 
-def parseFalloffData(falloffData: str):
-    """ Decode a serialized falloff curve ('[[x, y], ...]' JSON, written by serializeCurve) into
-        the vector list GeomScatter expects. Returns None when unset or unparseable.
-
-        The inverse of serializeCurve, and the ONLY decoder: the preview backend and vray_blender's
-        scatter_export both call it, so the two cannot send different samples for the same curve.
+def _loadFalloffData(falloffData: str):
+    """ The decoded JSON of a serialized falloff curve, or None. Two forms:
+          '[[x, y], ...]'  widget samples, written by serializeCurve, interpolated linearly
+          '{"points": [[x, y], ...], "interp": n, "widget": [[x, y], ...]}'  a curve imported from
+              a .vrscene, exported with its own control points and interpolation until the widget
+              is edited. 'widget' holds the widget's samples at import, to tell an edit apart.
     """
     if not falloffData:
         return None
     try:
-        points = json.loads(falloffData)
+        return json.loads(falloffData)
     except ValueError:
         return None
+
+
+def parseFalloffData(falloffData: str):
+    """ Decode a serialized falloff curve into the vector list GeomScatter expects. Returns None
+        when unset or unparseable.
+
+        The inverse of serializeCurve, and the ONLY decoder: the preview backend and vray_blender's
+        scatter_export both call it, so the two cannot send different samples for the same curve.
+    """
+    data = _loadFalloffData(falloffData)
+    points = data.get('points') if isinstance(data, dict) else data
     if not points:
         return None
     return [(float(x), float(y), 0.0) for x, y in points]
+
+
+def parseFalloffInterp(falloffData: str) -> int:
+    """ The GeomScatter *_falloff_curve_interp value for a serialized falloff curve. """
+    from chaos_scatter import params
+    data = _loadFalloffData(falloffData)
+    if isinstance(data, dict):
+        return int(data.get('interp', params.FALLOFF_INTERP_LINEAR))
+    return params.FALLOFF_INTERP_LINEAR
+
+
+def setImportedCurve(obj, slot: str, points: list, interp: int):
+    """ Show an imported curve's control points in the widget and keep the curve itself for export.
+
+        The widget is a Blender curve, which cannot reproduce V-Ray's cubic interpolation exactly,
+        so it only approximates the curve. The source points and interpolation are exported
+        unchanged until the widget is edited.
+    """
+    node = ensureCurveNode(obj, slot)
+    curve = node.mapping.curves[-1]
+    while len(curve.points) > len(points):
+        curve.points.remove(curve.points[-1])
+    while len(curve.points) < len(points):
+        curve.points.new(0.0, 0.0)
+
+    from chaos_scatter import params
+    handle = 'VECTOR' if interp in params.FALLOFF_LINEAR_INTERPS else 'AUTO'
+    for point, (x, y) in zip(curve.points, points):
+        point.location = (x, y)
+        point.handle_type = handle
+    node.mapping.update()
+
+    groupName, dataField = SLOTS[slot]
+    data = {'points': [[x, y] for x, y in points], 'interp': int(interp),
+            'widget': json.loads(json.dumps(sampleCurve(node)))}
+    setattr(getattr(obj.chaos_scatter, groupName), dataField, json.dumps(data))
 
 
 def serializeCurve(obj, slot: str):
@@ -141,7 +188,11 @@ def serializeCurve(obj, slot: str):
 
     groupName, dataField = SLOTS[slot]
     group = getattr(cs, groupName)
-    newData = json.dumps(sampleCurve(node))
+    samples = sampleCurve(node)
+    current = _loadFalloffData(getattr(group, dataField))
+    if isinstance(current, dict) and current.get('widget') == json.loads(json.dumps(samples)):
+        return False    # An imported curve whose widget has not been edited.
+    newData = json.dumps(samples)
     if getattr(group, dataField) == newData:
         return False
     setattr(group, dataField, newData)
@@ -187,6 +238,12 @@ def resubscribeAll():
         for slot in SLOTS:
             if node := tree.nodes.get(_curveNodeName(cs.curve_ns, slot)):
                 _subscribeCurveNode(node, cs.curve_ns, slot)
+
+
+def removeEmptyCurveTree():
+    """ Remove the hidden curve tree once it holds no curve nodes. """
+    if ((tree := _getCurveTree()) is not None) and not tree.nodes:
+        bpy.data.node_groups.remove(tree)
 
 
 def cleanupOrphanCurveNodes(liveCurveNamespaces: set):

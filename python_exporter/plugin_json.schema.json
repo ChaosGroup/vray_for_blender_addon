@@ -98,7 +98,7 @@
                     },
                     "layout": {
                         "type": "string",
-                        "enum": [ "ROLLOUT", "COLUMN", "SEPARATOR", "ROW", "BOX" ]
+                        "enum": [ "ROLLOUT", "COLUMN", "SEPARATOR", "ROW", "BOX", "CUSTOM" ]
                     },
                     "search_bar_for": {"type": "string"},
                     "align": {
@@ -122,6 +122,12 @@
                             {"$ref": "#/$defs/singleRuleCondition" }
                         ]
                     },
+                    "value_active": {
+                        "oneOf": [
+                            {"type": "boolean"},
+                            {"$ref": "#/$defs/singleRuleCondition" }
+                        ]
+                    },
                     "visible": {
                         "oneOf": [
                             {"type": "boolean"},
@@ -133,6 +139,21 @@
                     },
                     "custom_draw": {
                         "type": "string"
+                    },
+                    "header_draw": {
+                        "description": "For a ROLLOUT: function that draws right-aligned items on the rollout header.",
+                        "type": "string"
+                    },
+                    "rows": {
+                        "description": "For a CUSTOM widget: the rows its custom_draw function draws, all of them if left out.",
+                        "type": "array",
+                        "items": {
+                            "type": "string"
+                        }
+                    },
+                    "highlight": {
+                        "description": "For an object selector: false hides the buttons highlighting the selected object in the viewport.",
+                        "type": "boolean"
                     },
                     "list_label": {
                         "type": "string"
@@ -179,16 +200,14 @@
                 "BRDF",
                 "LIGHT",
                 "MATERIAL",
-                "VOLUMETRIC"
+                "VOLUMETRIC",
+                "VOLUME"
             ]
         },
         "BASE": {
             "type": "string"
         },
         "ID": {
-            "type": "string"
-        },
-        "Desciption": {
             "type": "string"
         },
         "Description": {
@@ -209,6 +228,7 @@
                 "GEOMETRY",
                 "MATTE",
                 "UTILITY",
+                "VOLUME",
                 "XYZ"
             ]
         },
@@ -219,6 +239,8 @@
                 "properties": {
                     "items_disabled_in_CE": {"type": "array", "items": {"type": "string"}},
                     "items_disabled_in_CE_tooltip": {"type": "string"},
+                    "items_hidden_unless_set": {"type": "array", "items": {"type": "string"}},
+                    "search": {"type": "string"},
                     "default_in_CE": {},
                     "attr": {
                         "type": "string"
@@ -439,6 +461,9 @@
                                             },
                                             "mode_bound_property": {
                                                 "type": "string"
+                                            },
+                                            "empty_include_as_exclude": {
+                                                "type": "boolean"
                                             },
                                             "filter_function": {
                                                 "type": "string"

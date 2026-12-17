@@ -56,6 +56,34 @@ def _drawOverlayControls(self, context):
     sub.prop(prefs, 'node_thumbnail_resolution', text="Resolution")
 
 
+class VRAY_OT_node_thumbnail_toggle(bpy.types.Operator):
+    """ Per-node thumbnail switch. The state is stored in the node's own show_preview flag, which
+        means HIDDEN here: Blender clears that flag on every new node, so nodes in existing files
+        and new ones show thumbnails without a migration. Writing it only redraws the editor; an
+        addon property would tag the tree and reach IPR.
+    """
+    bl_idname = 'vray.node_thumbnail_toggle'
+    bl_label = "Toggle Node Thumbnails"
+    bl_description = "Show or hide the thumbnails of the selected nodes"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        return _isVRayNodeEditor(context) and bool(context.selected_nodes)
+
+    def execute(self, context):
+        nodes = context.selected_nodes
+        hide = any(not node.show_preview for node in nodes)
+        for node in nodes:
+            node.show_preview = hide
+        return {'FINISHED'}
+
+
+def _drawShowHideEntry(self, context):
+    if _isVRayNodeEditor(context):
+        self.layout.operator(VRAY_OT_node_thumbnail_toggle.bl_idname, text="Node Thumbnail")
+
+
 def register():
     global _TOGGLE_ICON
 
@@ -63,17 +91,26 @@ def register():
     if _TOGGLE_ICON not in icons:
         _TOGGLE_ICON = _TOGGLE_ICON_FALLBACK
 
+    bpy.utils.register_class(VRAY_OT_node_thumbnail_toggle)
+
     if (panel := getattr(bpy.types, 'NODE_PT_overlay', None)) is not None:
         panel.append(_drawOverlayControls)
     if (header := getattr(bpy.types, 'NODE_HT_header', None)) is not None:
         header.append(_drawHeaderToggle)
+    if (menu := getattr(bpy.types, 'NODE_MT_context_menu_show_hide_menu', None)) is not None:
+        menu.append(_drawShowHideEntry)
 
 
 def unregister():
     for owner, fn in ((getattr(bpy.types, 'NODE_PT_overlay', None), _drawOverlayControls),
-                      (getattr(bpy.types, 'NODE_HT_header', None), _drawHeaderToggle)):
+                      (getattr(bpy.types, 'NODE_HT_header', None), _drawHeaderToggle),
+                      (getattr(bpy.types, 'NODE_MT_context_menu_show_hide_menu', None), _drawShowHideEntry)):
         if owner is not None:
             try:
                 owner.remove(fn)
             except Exception:
                 pass
+
+    # Also called when the feature flag kept register() from running
+    if VRAY_OT_node_thumbnail_toggle.is_registered:
+        bpy.utils.unregister_class(VRAY_OT_node_thumbnail_toggle)

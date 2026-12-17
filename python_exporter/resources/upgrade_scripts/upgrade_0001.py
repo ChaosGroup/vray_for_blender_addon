@@ -73,7 +73,7 @@ def _createNodeLinks(nodeTree, nodeLinks, failedLinks):
                     continue
                 nodeTree.links.new(fromSocket, toSocket)
         except Exception as e:
-            failedLinks.append(f"'{fromNode.name}' couldn't be connected to '{toNode.name}'\nException: {e}")
+            failedLinks.append(f"'{link.fromNodeName}' couldn't be connected to '{link.toNodeName}'\nException: {e}")
 
 
 

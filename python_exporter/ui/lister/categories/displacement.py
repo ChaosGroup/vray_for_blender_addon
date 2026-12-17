@@ -98,6 +98,12 @@ def _makeGlobalOverrideCell(attr):
     return draw
 
 
+def _drawEdgeLength(row, entity, propGroup):
+    """ The edge length override, in pixels when view dependent and in scene units otherwise. """
+    row.enabled = not getattr(propGroup, 'use_globals', False)
+    row.prop(propGroup, 'edge_length' if propGroup.view_dep else 'edge_length_world', text="")
+
+
 def _makeBoundCell(attr):
     """ A displacement bound (min/max) that is greyed out unless bounds are enabled. """
     def draw(row, entity, propGroup):
@@ -189,7 +195,7 @@ class DisplacementCategory(ListerCategory):
                 _COL_OBJ_SELECT, _COL_OBJ_NAME,
                 ColumnSpec('subdiv_use_globals', "Use Globals", attr='use_globals', width=0.9),
                 ColumnSpec('subdiv_view_dep', "View Dep.", draw=_makeGlobalOverrideCell('view_dep'), width=0.9),
-                ColumnSpec('subdiv_edge_length', "Edge Length", draw=_makeGlobalOverrideCell('edge_length'), width=1.4),
+                ColumnSpec('subdiv_edge_length', "Edge Length", draw=_drawEdgeLength, width=1.4),
                 ColumnSpec('subdiv_max_subdivs', "Max Subdivs", draw=_makeGlobalOverrideCell('max_subdivs'), width=1.4),
                 ColumnSpec('preserve_map_borders', "Map Borders", attr='preserve_map_borders', width=1.8, defaultHidden=True),
                 ColumnSpec('preserve_geometry_borders', "Geom Borders", attr='preserve_geometry_borders', width=0.9, defaultHidden=True),
@@ -224,7 +230,7 @@ class DisplacementCategory(ListerCategory):
             ColumnSpec('keep_continuity', "Keep Cont.", attr='keep_continuity', width=0.9),
             ColumnSpec('use_globals', "Use Globals", attr='use_globals', width=0.9, defaultHidden=True),
             ColumnSpec('view_dep', "View Dep.", draw=_makeGlobalOverrideCell('view_dep'), width=0.9, defaultHidden=True),
-            ColumnSpec('edge_length', "Edge Length", draw=_makeGlobalOverrideCell('edge_length'), width=1.4, defaultHidden=True),
+            ColumnSpec('edge_length', "Edge Length", draw=_drawEdgeLength, width=1.4, defaultHidden=True),
             ColumnSpec('max_subdivs', "Max Subdivs", draw=_makeGlobalOverrideCell('max_subdivs'), width=1.4, defaultHidden=True),
             ColumnSpec('static_displacement', "Generation", attr='static_displacement', width=1.6, defaultHidden=True),
         ]

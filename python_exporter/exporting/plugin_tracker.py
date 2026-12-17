@@ -5,7 +5,8 @@
 from __future__ import annotations # For the forward type hints
 from typing import Dict, Set
 import bpy
-from collections import defaultdict
+# Moved to lib/, re-exported for the modules that import it from here
+from vray_blender.lib.blender_utils import getObjTrackId as getObjTrackId
 from vray_blender.lib.names import Names
 
 # This file contains code for tracking VRay plugin deletion in response to
@@ -17,11 +18,7 @@ from vray_blender.lib.names import Names
 # TODO: this function and its invocations should be deleted in the release version
 def log(msg: str):
     # print(msg)
-    pass    
-
-def getObjTrackId(obj: bpy.types.ID):
-    """ Returns a unique identifier of an object """
-    return obj.original.session_uid
+    pass
 
 
 def getNodeTrackId(obj: bpy.types.Node):
@@ -332,126 +329,6 @@ class TrackObj:
     def __exit__(self, *args):
         self.tracker.trackObjEnd()
          
-
-class ObjDataTracker:
-    """ This class matches the name of the object data to its associated geometry plugin names.
-
-        Note: ObjTrackId(obj.data) can't be used instead of the name, because the object may point to data thats internally created by Blender,
-        and in that case its session_uid will be different on every change to it.
-
-        Two separate mappings are kept because the two questions they answer have different scopes:
-
-          - 'dataToGeomPluginName' is keyed by Names.objectData() and holds the BASE geometry plugin
-            of a data block (GeomStaticMesh, GeomMeshFile, GeomParticleSystem, ...). A data block may
-            be shared by any number of objects, so this entry is common to all of them.
-
-          - 'objToGeomPluginName' is keyed by Names.object() and holds the geometry plugin produced by
-            the object's own OBJECT node tree - the GeomDisplacedMesh / GeomStaticSmoothedMesh wrapping
-            the base geometry. That plugin is named after the object (see Names.treeNode()) and belongs
-            to it alone, so it must never be recorded against the shared data block: doing so applied
-            one object's displacement to every other object sharing its mesh (VBLD-2880).
-
-        Use getEffectivePluginName() to obtain the plugin an object's Node should reference.
-    """
-
-    class GeomPluginData:
-        """ This class contains the names of the geometry plugins associated with a data name. """
-        def __init__(self):
-            self.name = None # The base plugin name e.g. GeomStaticMesh, GeomFileMesh, GeomHair, etc.
-            self.particlePluginNames = {} # A dictionary of particle system names to particle plugin names.
-
-    def __init__(self):
-        """ Initialize the mappings from data/object names to geometry plugin names. """
-        self.dataToGeomPluginName: dict[str, self.GeomPluginData] = defaultdict(self.GeomPluginData)
-        self.objToGeomPluginName: dict[str, str] = {}
-
-    def dataExported(self, dataName: str):
-        """ Return True if a base plugin name has been recorded for the given data.
-
-            Parameters:
-                dataName (str): The name of the object data.
-        """
-        return self.dataToGeomPluginName.get(dataName, self.GeomPluginData()).name is not None
-
-    def getPluginName(self, dataName: str):
-        """ Retrieve the base plugin name for the given data name """
-        return self.dataToGeomPluginName.get(dataName, self.GeomPluginData()).name
-
-    def trackPluginOfData(self, dataName: str, pluginName: str):
-        """ Track (associate) the given plugin name as the base plugin for the data.
-
-            Parameters:
-                dataName (str): The name of the object data.
-                pluginName (str): The geometry plugin name to associate with the object data.
-        """
-        self.dataToGeomPluginName[dataName].name = pluginName
-
-    def trackParticlePluginOfData(self, dataName: str, particleSystemName: str, pluginName: str):
-        """ Track a particle plugin name for the given data and particle system.
-
-            Parameters:
-                dataName (str): The name of the object data.
-                particleSystemName (str): The name of "ParticleSystem" modifier of the object.
-                pluginName (str): The geometry plugin name to associate with the object data.
-        """
-        self.dataToGeomPluginName[dataName].particlePluginNames[particleSystemName] = pluginName
-    
-    def getParticlePluginName(self, dataName: str, particleSystemName: str):
-        """ Retrieve the particle plugin name for the given data and particle system.
-
-            Parameters:
-                dataName (str): The name of the object data.
-                particleSystemName (str): The name of "ParticleSystem" modifier of the object.
-        """
-        return self.dataToGeomPluginName.get(dataName, self.GeomPluginData()).particlePluginNames.get(particleSystemName, None)
-
-    def particleDataExported(self, dataName: str, particleSystemName: str):
-        """ Return True if a particle plugin has been exported for the given data and particle system.
-
-            Parameters:
-                dataName (str): The name of the object data.
-                particleSystemName (str): The name of "ParticleSystem" modifier of the object.
-        """
-        return self.getParticlePluginName(dataName, particleSystemName) is not None
-
-    def popData(self, dataName: str):
-        """ Remove and return the geometry plugin association for the given data.
-
-            Parameters:
-                dataName (str): The name of the object data.
-        """
-        return self.dataToGeomPluginName.pop(dataName, None)
-
-    def trackPluginOfObject(self, objName: str, pluginName: str):
-        """ Track the geometry plugin produced by the object's own OBJECT node tree.
-
-            Parameters:
-                objName (str): The name of the object, as returned by Names.object().
-                pluginName (str): The geometry plugin name to associate with the object.
-        """
-        self.objToGeomPluginName[objName] = pluginName
-
-    def getObjectPluginName(self, objName: str):
-        """ Retrieve the plugin name tracked for the object by trackPluginOfObject(), or None """
-        return self.objToGeomPluginName.get(objName, None)
-
-    def popObject(self, objName: str):
-        """ Remove and return the object's own geometry plugin association.
-
-            Called when the object no longer has an OBJECT node tree, so that a wrapper plugin
-            exported before the tree was deleted is not referenced any more.
-        """
-        return self.objToGeomPluginName.pop(objName, None)
-
-    def getEffectivePluginName(self, objName: str, dataName: str):
-        """ Return the geometry plugin the object should currently reference.
-
-            This is the wrapper exported from the object's own OBJECT node tree, if there is one,
-            and otherwise the base geometry plugin of its data block.
-        """
-        return self.objToGeomPluginName.get(objName, None) or self.getPluginName(dataName)
-
-
 
 ################################
 ## No-op implementations

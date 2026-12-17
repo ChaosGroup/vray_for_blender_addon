@@ -129,7 +129,7 @@ def _recomputeForRender(scene, depsgraph):
         result marshal that the interactive path relies on never run. Pump all three stages here
         instead. The sleep is what lets the backend's message thread take the GIL and answer.
 
-        Only a carrier whose fingerprint differs from the one recorded at render_init is resubmitted,
+        Only a carrier whose fingerprint differs from the state its bake shows is resubmitted,
         so a static scatter costs one compare per frame and a hand-edited bake is left alone.
     """
     if utils.isVRayEngine():
@@ -146,7 +146,7 @@ def _recomputeForRender(scene, depsgraph):
     while _dirty or _inFlight:
         _flushDirty(depsgraph)
         backend.drainCompleted()
-        _applyPending()
+        _applyPending(depsgraph)
         if time.monotonic() > deadline:
             utils.printError("Chaos Scatter preview did not finish recomputing for this frame")
             return
@@ -283,7 +283,7 @@ def _submit(obj, backend, depsgraph=None):
     _requestOwner[requestId] = sessionUid
 
 
-def _applyPending():
+def _applyPending(depsgraph=None):
     global _applyingResult
 
     while True:
@@ -304,8 +304,11 @@ def _applyPending():
                 try:
                     apply_result.applyScatterResult(obj, result.transforms, result.topo,
                                                     limitHit=result.countLimitHit)
-                    obj['cscatter_fp'] = collect.computeFingerprint(
-                        obj, bpy.context.evaluated_depsgraph_get())
+                    # A render passes its own depsgraph: this runs on the render job thread there.
+                    if depsgraph is None:
+                        obj['cscatter_fp'] = collect.computeFingerprint(obj, bpy.context.evaluated_depsgraph_get())
+                    else:
+                        obj['cscatter_fp'] = _renderBaseline[sessionUid] = collect.computeFingerprint(obj, depsgraph)
                 finally:
                     _applyingResult = False
             elif result.status == ScatterResult.STATUS_ERROR:
@@ -510,9 +513,14 @@ def _onRenderInit(_scene):
     global _rendering
     _rendering = True
     _renderBaseline.clear()
-    dg = bpy.context.evaluated_depsgraph_get()
+    # render_init runs on the render job thread. evaluated_depsgraph_get() there evaluates the
+    # viewport depsgraph while the main loop may be evaluating it too, and two threads copying the
+    # same node tree hang Blender. Start from the stored fingerprint of the state each bake shows.
+    # V-Ray exports GeomScatter itself and never reads the baseline, see _recomputeForRender.
+    if utils.isVRayEngine():
+        return
     for obj in utils.allScatterObjects():
-        _renderBaseline[obj.session_uid] = collect.computeFingerprint(obj, dg)
+        _renderBaseline[obj.session_uid] = obj.get('cscatter_fp')
 
 
 @persistent

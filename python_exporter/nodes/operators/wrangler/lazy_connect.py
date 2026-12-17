@@ -262,6 +262,8 @@ class VRAY_OT_WR_lazy_connect(VRayOperatorBase):
     bl_label = "Lazy Connect"
     bl_options = {'REGISTER', 'UNDO'}
 
+    _mousePath: list[tuple[int, int]]
+
     with_menu: bpy.props.BoolProperty(
         name="With Menu",
         description="On release, pop up socket picker menus instead of auto-linking",

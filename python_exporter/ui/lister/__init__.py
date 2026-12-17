@@ -10,7 +10,7 @@ import bpy
 from vray_blender.lib import blender_utils
 from vray_blender.ui.lister import core, ops, window, relink, assign_drag
 from vray_blender.ui.lister.state import VRayListerState
-from vray_blender.ui.lister.categories import lights, cameras, geometry, clippers, displacement, materials, assets
+from vray_blender.ui.lister.categories import lights, cameras, geometry, clippers, displacement, scatter, materials, assets
 
 
 @bpy.app.handlers.persistent
@@ -31,7 +31,7 @@ def _onDepsgraphRedraw(scene, depsgraph):
 
 def _getCategoryModules():
     # Order here defines the order of the category tabs.
-    return (lights, cameras, geometry, clippers, displacement, materials, assets)
+    return (lights, cameras, geometry, clippers, displacement, scatter, materials, assets)
 
 
 def _moduleCategories(mod):
@@ -66,7 +66,8 @@ def register():
     core.clearCategories()
     for mod in _getCategoryModules():
         for category in _moduleCategories(mod):
-            core.registerCategory(category)
+            if (category.featureFlag is None) or features.isEnabled(category.featureFlag):
+                core.registerCategory(category)
 
     bpy.utils.register_class(VRayListerState)
     for regClass in _allRegClasses():

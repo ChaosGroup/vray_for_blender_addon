@@ -103,6 +103,10 @@ def _drawPathPropWithPlaceholders(layout, propGroup, attr, text, target_prop_gro
     op.target_prop_group = target_prop_group
 
 
+def _isVRayOutput(context):
+    return context.scene.vray.Exporter.output_saver == 'VRAY'
+
+
 class VRAY_PT_Output(classes.VRayOutputPanel):
     """ PROPERTIES->Output->Dimensions panel """
     bl_label = "Image Output"
@@ -126,13 +130,65 @@ class VRAY_PT_Output(classes.VRayOutputPanel):
         layout.use_property_decorate = False
         layout.enabled = VRayExporter.auto_save_render
 
+        layout.row().prop(VRayExporter, 'output_saver', expand=True)
+
+        if not _isVRayOutput(context):
+            BlenderOutput.RENDER_PT_output.draw(self, context)
+            return
+
         _drawPathPropWithPlaceholders(layout, SettingsOutput, 'img_dir',  "Output Path")
         _drawPathPropWithPlaceholders(layout, SettingsOutput, 'img_file', "Filename")
+
+
+class _BlenderOutputSubpanel:
+    """ Shows a subpanel of Blender's Output panel inside VRAY_PT_Output, using its stock draw code.
+        Derived classes must set bl_idname, which is otherwise inherited from the stock panel.
+    """
+    COMPAT_ENGINES = {classes.VRAY_RENDER_ENGINE}
+    bl_parent_id   = "VRAY_PT_Output"
+
+    @classmethod
+    def poll(cls, context):
+        return (not _isVRayOutput(context)) and super().poll(context)
+
+    def draw(self, context):
+        self.layout.enabled = context.scene.vray.Exporter.auto_save_render
+        super().draw(context)
+
+
+class VRAY_PT_BlenderOutputViews(_BlenderOutputSubpanel, BlenderOutput.RENDER_PT_output_views):
+    bl_idname = "VRAY_PT_BlenderOutputViews"
+
+
+class VRAY_PT_BlenderOutputColorManagement(_BlenderOutputSubpanel, BlenderOutput.RENDER_PT_output_color_management):
+    bl_idname = "VRAY_PT_BlenderOutputColorManagement"
+
+
+class VRAY_PT_BlenderOutputPixelDensity(_BlenderOutputSubpanel, BlenderOutput.RENDER_PT_output_pixel_density):
+    bl_idname = "VRAY_PT_BlenderOutputPixelDensity"
+
+
+class VRAY_PT_BlenderOutputEncoding(_BlenderOutputSubpanel, BlenderOutput.RENDER_PT_encoding):
+    bl_idname = "VRAY_PT_BlenderOutputEncoding"
+
+
+class VRAY_PT_BlenderOutputEncodingVideo(_BlenderOutputSubpanel, BlenderOutput.RENDER_PT_encoding_video):
+    bl_idname    = "VRAY_PT_BlenderOutputEncodingVideo"
+    bl_parent_id = "VRAY_PT_BlenderOutputEncoding"
+
+
+class VRAY_PT_BlenderOutputEncodingAudio(_BlenderOutputSubpanel, BlenderOutput.RENDER_PT_encoding_audio):
+    bl_idname    = "VRAY_PT_BlenderOutputEncodingAudio"
+    bl_parent_id = "VRAY_PT_BlenderOutputEncoding"
 
 
 class VRAY_PT_OutputFormat(classes.VRayOutputPanel):
     bl_label     = "File Format"
     bl_parent_id = "VRAY_PT_Output"
+
+    @classmethod
+    def poll_custom(cls, context):
+        return _isVRayOutput(context)
 
     def draw(self, context):
         layout = self.layout
@@ -157,7 +213,9 @@ class VRAY_PT_OutputFormat(classes.VRayOutputPanel):
         layout.separator()
 
         layout.prop(SettingsOutput, 'img_noAlpha',               text="Don't Save Alpha Channel")
-        layout.prop(SettingsOutput, 'img_separateAlpha',         text="Output Alpha to Separate File")
+        row = layout.row()
+        row.enabled = not SettingsOutput.img_noAlpha
+        row.prop(SettingsOutput, 'img_separateAlpha',            text="Output Alpha to Separate File")
         layout.prop(SettingsOutput, 'relements_separateFolders', text="Relements to Separate Folders")
         if SettingsOutput.img_format in {'5', '6'}:
             layout.prop(SettingsOutput, 'relements_separateFiles', text="Relements to Separate Files")
@@ -171,8 +229,8 @@ class VRAY_PT_ResumableRendering(classes.VRayOutputPanel):
 
     @classmethod
     def poll_custom(cls, context):
-        # Resumable Rendering is not supported in the Community Edition.
-        return not vray.isCommunityEdition()
+        # Resumable Rendering is not supported in the Community Edition and needs a V-Ray output file.
+        return (not vray.isCommunityEdition()) and _isVRayOutput(context)
 
     def draw_header(self, context):
         SettingsOutput = context.scene.vray.SettingsOutput
@@ -206,24 +264,24 @@ class VRAY_PT_VRayStereoscopicSettings(classes.VRayOutputPanel):
 
     def draw(self, context):
         layout = self.layout
+        layout.use_property_split = True
+        layout.use_property_decorate = False
 
         vrayScene = context.scene.vray
         vrayStereoscopicSettings = vrayScene.VRayStereoscopicSettings
 
         self.layout.enabled = vrayScene.Exporter.use_stereo
 
-        split = layout.split()
-        col   = split.column()
+        col = layout.column()
         col.prop(vrayStereoscopicSettings, 'eye_distance')
 
-        sub = col.row(align=True)
-        sub_f = sub.column()
-        sub_f.enabled = vrayStereoscopicSettings.specify_focus
-        sub_f.prop(vrayStereoscopicSettings, 'focus_distance')
-        sub.prop(vrayStereoscopicSettings, 'specify_focus', text="")
+        row = col.row(heading="Focus Distance", align=True)
+        row.prop(vrayStereoscopicSettings, 'specify_focus', text="")
+        sub = row.row(align=True)
+        sub.enabled = vrayStereoscopicSettings.specify_focus
+        sub.prop(vrayStereoscopicSettings, 'focus_distance', text="")
 
-        split = layout.split()
-        col   = split.column()
+        col = layout.column()
         col.prop(vrayStereoscopicSettings, 'focus_method', text="Focus")
         col.prop(vrayStereoscopicSettings, 'interocular_method', text="Interocular")
         col.prop(vrayStereoscopicSettings, 'view')
@@ -257,9 +315,14 @@ class VRAY_PT_FrameRange(classes.VRayOutputPanel):
 
         col = layout.column(align=True)
         col.enabled = vrayExporter.animation_mode == 'ANIMATION'
-        col.prop(vrayExporter, "use_frame_range")
 
-        if vrayExporter.use_frame_range:
+        # Blender renders its own frame range
+        useBlenderOutput = vrayExporter.useBlenderOutput()
+
+        if not useBlenderOutput:
+            col.prop(vrayExporter, "use_frame_range")
+
+        if useBlenderOutput or vrayExporter.use_frame_range:
             col.prop(scene, "frame_start", text="Frame Start")
             col.prop(scene, "frame_end", text="End")
             col.prop(scene, "frame_step", text="Step")
@@ -301,6 +364,12 @@ def getRegClasses():
         VRAY_PT_Output,
         VRAY_PT_OutputFormat,
         VRAY_PT_ResumableRendering,
+        VRAY_PT_BlenderOutputViews,
+        VRAY_PT_BlenderOutputColorManagement,
+        VRAY_PT_BlenderOutputPixelDensity,
+        VRAY_PT_BlenderOutputEncoding,
+        VRAY_PT_BlenderOutputEncodingVideo,
+        VRAY_PT_BlenderOutputEncodingAudio,
         VRAY_PT_VRayStereoscopicSettings,
         VRAY_PT_Bake
     )

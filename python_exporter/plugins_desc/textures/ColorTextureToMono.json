@@ -1,6 +1,6 @@
 
 {
-    "Desciption" : "ColorTextureToMono",
+    "Description" : "ColorTextureToMono",
     "ID" : "ColorTextureToMono",
     "Name" : "Color Texture To Mono",
     "Parameters" : 

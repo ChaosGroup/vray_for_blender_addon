@@ -1,6 +1,6 @@
 
 {
-    "Desciption" : "TexSimplexNoise",
+    "Description" : "TexSimplexNoise",
     "ID" : "TexSimplexNoise",
     "Name" : "Simplex Noise",
     "Parameters" : 

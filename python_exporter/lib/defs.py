@@ -3,18 +3,24 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 from __future__ import annotations
+from collections import defaultdict
 from dataclasses import dataclass, field
 from types import SimpleNamespace
-from typing import Mapping, Optional, TypeVar, Dict
-import bpy, mathutils
+from typing import TYPE_CHECKING, Callable, Mapping, TypeVar, Dict
+import bpy, itertools, mathutils
 from numpy import ndarray
 
 from vray_blender import debug
-from vray_blender.exporting.tools import TimeStats, FakeTimeStats
-from vray_blender.exporting.plugin_tracker import getObjTrackId, ObjTracker, ObjDataTracker, FakeObjTracker, ScopedNodeTracker, FakeScopedNodeTracker
-from vray_blender.lib.motion_blur import MotionBlurBuilder
+from vray_blender.lib import matrix_utils
+from vray_blender.lib.blender_utils import hasAnimationData, getFCurves, getBackgroundSets, getObjTrackId
 from vray_blender.nodes.tools import OBJECT_TREE_TYPES
+from vray_blender.lib.motion_blur import MotionBlurBuilder
 from vray_blender.exporting.update_tracker import UpdateTracker, UpdateTarget, UpdateFlags
+
+if TYPE_CHECKING:
+    from vray_blender.exporting.tools import TimeStats, FakeTimeStats
+    from vray_blender.exporting.plugin_tracker import (ObjTracker, FakeObjTracker, ScopedNodeTracker,
+                                                       FakeScopedNodeTracker)
 
 
 class RendererMode:
@@ -41,6 +47,14 @@ class ProdRenderMode:
     RENDER = 1
     CLOUD_SUBMIT = 2
     EXPORT_PROXY = 3
+    VANTAGE_ANIMATION = 4
+
+
+# Predefined user attributes, filled from data every object has. The color name matches V-Ray for Cinema 4D.
+USER_ATTR_OBJECT_COLOR = "VRAY_OBJECT_COLOR"
+USER_ATTR_OBJECT_ALPHA = "VRAY_OBJECT_ALPHA"
+
+PREDEFINED_USER_ATTRS = frozenset((USER_ATTR_OBJECT_COLOR, USER_ATTR_OBJECT_ALPHA))
 
 
 class RenderMaskState:
@@ -57,6 +71,126 @@ class RenderMaskState:
         if len(self.renderMaskData) != len(other.renderMaskData):
             return False
         return all(obj in other.renderMaskData for obj in self.renderMaskData) and all(obj in self.renderMaskData for obj in other.renderMaskData)
+
+    __hash__ = None  # mutable
+
+class ObjDataTracker:
+    """ This class matches the name of the object data to its associated geometry plugin names.
+
+        Note: ObjTrackId(obj.data) can't be used instead of the name, because the object may point to data thats internally created by Blender,
+        and in that case its session_uid will be different on every change to it.
+
+        Two separate mappings are kept because the two questions they answer have different scopes:
+
+          - 'dataToGeomPluginName' is keyed by Names.objectData() and holds the BASE geometry plugin of a data
+            block (GeomStaticMesh, GeomMeshFile, GeomParticleSystem, ...). A data block may be shared by any
+            number of objects, so this entry is common to all of them.
+
+          - 'objToGeomPluginName' is keyed by Names.object() and holds the geometry plugin produced by the
+            object's own OBJECT node tree - the GeomDisplacedMesh / GeomStaticSmoothedMesh wrapping the base
+            geometry. That plugin is named after the object (see Names.treeNode()) and belongs to it alone, so
+            it must never be recorded against the shared data block: doing so applied one object's
+            displacement to every other object sharing its mesh.
+
+        Use getEffectivePluginName() to obtain the plugin an object's Node should reference.
+    """
+
+    class GeomPluginData:
+        """ This class contains the names of the geometry plugins associated with a data name. """
+        def __init__(self):
+            self.name = None # The base plugin name e.g. GeomStaticMesh, GeomFileMesh, GeomHair, etc.
+            self.particlePluginNames = {} # A dictionary of particle system names to particle plugin names.
+
+    def __init__(self):
+        """ Initialize the mappings from data/object names to geometry plugin names. """
+        self.dataToGeomPluginName: dict[str, self.GeomPluginData] = defaultdict(self.GeomPluginData)
+        self.objToGeomPluginName: dict[str, str] = {}
+
+    def dataExported(self, dataName: str):
+        """ Return True if a base plugin name has been recorded for the given data.
+
+            Parameters:
+                dataName (str): The name of the object data.
+        """
+        return self.dataToGeomPluginName.get(dataName, self.GeomPluginData()).name is not None
+
+    def getPluginName(self, dataName: str):
+        """ Retrieve the base plugin name for the given data name """
+        return self.dataToGeomPluginName.get(dataName, self.GeomPluginData()).name
+
+    def trackPluginOfData(self, dataName: str, pluginName: str):
+        """ Track (associate) the given plugin name as the base plugin for the data.
+
+            Parameters:
+                dataName (str): The name of the object data.
+                pluginName (str): The geometry plugin name to associate with the object data.
+        """
+        self.dataToGeomPluginName[dataName].name = pluginName
+
+    def trackParticlePluginOfData(self, dataName: str, particleSystemName: str, pluginName: str):
+        """ Track a particle plugin name for the given data and particle system.
+
+            Parameters:
+                dataName (str): The name of the object data.
+                particleSystemName (str): The name of "ParticleSystem" modifier of the object.
+                pluginName (str): The geometry plugin name to associate with the object data.
+        """
+        self.dataToGeomPluginName[dataName].particlePluginNames[particleSystemName] = pluginName
+    
+    def getParticlePluginName(self, dataName: str, particleSystemName: str):
+        """ Retrieve the particle plugin name for the given data and particle system.
+
+            Parameters:
+                dataName (str): The name of the object data.
+                particleSystemName (str): The name of "ParticleSystem" modifier of the object.
+        """
+        return self.dataToGeomPluginName.get(dataName, self.GeomPluginData()).particlePluginNames.get(particleSystemName, None)
+
+    def particleDataExported(self, dataName: str, particleSystemName: str):
+        """ Return True if a particle plugin has been exported for the given data and particle system.
+
+            Parameters:
+                dataName (str): The name of the object data.
+                particleSystemName (str): The name of "ParticleSystem" modifier of the object.
+        """
+        return self.getParticlePluginName(dataName, particleSystemName) is not None
+
+    def popData(self, dataName: str):
+        """ Remove and return the geometry plugin association for the given data.
+
+            Parameters:
+                dataName (str): The name of the object data.
+        """
+        return self.dataToGeomPluginName.pop(dataName, None)
+
+    def trackPluginOfObject(self, objName: str, pluginName: str):
+        """ Track the geometry plugin produced by the object's own OBJECT node tree.
+
+            Parameters:
+                objName (str): The name of the object, as returned by Names.object().
+                pluginName (str): The geometry plugin name to associate with the object.
+        """
+        self.objToGeomPluginName[objName] = pluginName
+
+    def getObjectPluginName(self, objName: str):
+        """ Retrieve the plugin name tracked for the object by trackPluginOfObject(), or None """
+        return self.objToGeomPluginName.get(objName, None)
+
+    def popObject(self, objName: str):
+        """ Remove and return the object's own geometry plugin association.
+
+            Called when the object no longer has an OBJECT node tree, so that a wrapper plugin exported before
+            the tree was deleted is not referenced any more.
+        """
+        return self.objToGeomPluginName.pop(objName, None)
+
+    def getEffectivePluginName(self, objName: str, dataName: str):
+        """ Return the geometry plugin the object should currently reference.
+
+            This is the wrapper exported from the object's own OBJECT node tree, if there is one, and
+            otherwise the base geometry plugin of its data block.
+        """
+        return self.objToGeomPluginName.get(objName, None) or self.getPluginName(dataName)
 
 class PersistedState:
     def __init__(self):
@@ -92,14 +226,20 @@ class PersistedState:
         # itself changed (object added / removed / re-linked / hidden). See the incremental passes in
         # ExporterContext.syncSceneState().
         #
-        # allObjectsTrackIds: the track ids of every object in the scene plus those from linked
-        # collections, i.e. what ExporterContext.allObjects holds, reduced to ints. Only the ids are
-        # persisted, never the bpy.types.Object wrappers: a wrapper outlives the object it points to,
-        # and once the object is freed the wrapper raises ReferenceError on any attribute access and
-        # its hash silently changes to 0 (measured on Blender 5.0.1), which quietly corrupts any set
-        # still holding it. Ids compare exactly for the same memory as the object set they replace,
-        # so this is a strict improvement over diffing the wrappers. None = not built.
+        # allObjectsTrackIds: the track ids of every object in the scene and its background sets plus
+        # those from linked collections, i.e. what ExporterContext.allObjects holds, reduced to ints.
+        # Only the ids are persisted, never the bpy.types.Object wrappers: a wrapper outlives the
+        # object it points to, and once the object is freed the wrapper raises ReferenceError on any
+        # attribute access and its hash silently changes to 0 (measured on Blender 5.0.1), which
+        # quietly corrupts any set still holding it. Ids compare exactly for the same memory as the
+        # object set they replace, so this is a strict improvement over diffing the wrappers.
+        # None = not built.
         self.allObjectsTrackIds: set[int] | None = None
+
+        # The objects that come from the scene's background sets and not from the scene itself:
+        # {objTrackId: index into ExporterContext.backgroundSets}. Rebuilt with allObjectsTrackIds,
+        # and holds ids only for the same reason.
+        self.backgroundSetObjects: dict[int, int] = {}
 
         # objTrackIds of the objects that could possibly be instancers, i.e. that need the expensive
         # dg.object_instances walk re-run when one of them changes. An object qualifies if it has a
@@ -131,6 +271,21 @@ class PersistedState:
         # {carrierTrackId: chaos_scatter.resolve.collectionSources()} of the last exported GeomScatter.
         self.scatterCollectionsByCarrier: dict[int, tuple] = {}
 
+        # {enmeshTrackId: sourceTrackId} of the V-Ray Enmesh objects whose source object instances
+        # meshes. Only the instance pass sees the instances, so it tiles them - for these enmeshes,
+        # and whenever their source is rebuilt. Written by the object pass.
+        self.instancingEnmeshSources: dict[int, int] = {}
+
+        # The enmeshes of instancingEnmeshSources which the object pass re-exported since the last
+        # instance pass, so their instances have to be tiled again. Cleared by the instance pass
+        # once it has done so.
+        self.requestedEnmeshRetiles: set[int] = set()
+
+        # The UV unit lengths measured on the surfaces of the enmeshes that size their tiles in the
+        # scene, kept until the surface's geometry changes: {surfaceTrackId: {(geometry plugin name,
+        # UV map name): (surface 3x3 transform, lengths)}}. See enmesh_export.pruneSurfaceUVLengths().
+        self.enmeshSurfaceUVLengths: dict[int, dict[tuple[str, str], tuple]] = {}
+
         # Local view is a per-viewport state that Blender does not tag the depsgraph for at all, so
         # entering or leaving it has to be detected by comparing this token.
         self.localViewToken = None
@@ -150,16 +305,36 @@ class PersistedState:
         # when the frame actually changed (not on every IPR edit). None until the first export.
         self.lastExportedFrame = None
 
+        # The values written by each ID's keyframes and drivers, as of the last successful export
+        # that checked them: {session_uid: ExporterContext._getAnimatedValues()}. See
+        # ExporterContext._animatedValuesChanged().
+        self.animatedValues: dict[int, dict] = {}
+
         # The names the previous export filtered the exported attributes by, see
         # reference_collector.syncReferencedAttrNames(). None until the first export.
         self.referencedAttrNames: dict | None = None
 
+        # Ids of the objects whose V-Ray settings referenced an object at the last scan. None = not built.
+        self.referenceHostIds: set[int] | None = None
+
+        # Ids of the Chaos Scatter carriers among allObjects. None = not built.
+        self.scatterCarrierIds: set[int] | None = None
+
         self.activeFurInfo = set()
         self.activeMeshLightsInfo = set()
 
-        # Tracks objects that have been processed during any of the export procedures.
+        # Tracks objects that have been processed during any of the export procedures, except the instance pass.
         # Its use is to distinguish between objects already handled on previous update cycles and those newly added to the depsgraph.
         self.processedObjects = set()
+
+        # objTrackId -> name of the Empty-backed geometry objects (see isNonGeometryExportedAsGeometry)
+        # as of their last update, to tell a rename from an edit of their parameters.
+        self.emptyGeometryNames: dict[int, str] = {}
+
+        # Track ids of the objects whose geometry changed while the scene pass did not export them, e.g.
+        # an instanced object hidden in the scene. Showing an object again is not reported as a geometry
+        # update, so the scene pass re-exports their geometry when it exports them next.
+        self.objectsWithStaleGeometry: set[int] = set()
 
         # This variable holds the value of view3D.region_3d.view_matrix before calling of self.exportViewport()
         # It is used to ensure that there is a change in the 3D viewport, indicating that the scene should be redrawn.
@@ -170,6 +345,11 @@ class PersistedState:
         # base geometry plugin of the data block (shared by every object using that data block),
         # and Names.object() to the plugin the object's own OBJECT node tree produced, if any.
         self.objDataTracker = ObjDataTracker()
+
+        # Base meshes that instances reference as well as the objects themselves. They are exported as
+        # dynamic geometry, because a GeomInstancer copies static geometry once per instance. Never
+        # shrinks; a stale name costs some render speed, not correctness.
+        self.instancedMeshNames: set[str] = set()
 
         # Stores the render mask state for the current export.
         self.renderMaskState = RenderMaskState(-1, True, [])
@@ -194,6 +374,34 @@ class UIRegionContext:
             self.view3d:   bpy.types.SpaceView3D  = view3d
             self.region3d: bpy.types.RegionView3D = view3d.region_3d
 
+            # Production render from this view instead of the scene camera ("Viewport" in the
+            # camera dropdown of the VFB Render button).
+            self.viewSnapshot: ViewSnapshot | None = None
+
+
+@dataclass
+class ViewSnapshot:
+    """ The camera settings of a 3D view, copied on the main thread when a production render of the view is
+        requested. The render job runs on another thread and must not read the 3D view itself: Blender may
+        change or free it meanwhile (e.g. when the user closes its window), which crashes Blender.
+    """
+    camera: bpy.types.Object | None  # The view's local camera, else the scene camera
+    isCameraView: bool               # The view looks through the camera
+    isOrtho: bool
+    viewMatrix: mathutils.Matrix
+    viewDistance: float
+    lens: float
+    clipStart: float
+    clipEnd: float
+
+    @staticmethod
+    def fromView(view3d: bpy.types.SpaceView3D) -> ViewSnapshot:
+        region3d = view3d.region_3d
+        return ViewSnapshot(camera=view3d.camera, isCameraView=(region3d.view_perspective == 'CAMERA'),
+                            isOrtho=(region3d.view_perspective == 'ORTHO'), viewMatrix=region3d.view_matrix.copy(),
+                            viewDistance=region3d.view_distance, lens=view3d.lens,
+                            clipStart=view3d.clip_start, clipEnd=view3d.clip_end)
+
 
 @dataclass
 class ProxyExportSettings:
@@ -216,6 +424,15 @@ class ReferencedPluginParam:
 
 
 class ExporterContext:
+
+    # The only IDs the passes look up in dgUpdates['animated'].
+    _ANIMATED_VALUE_TYPES = (bpy.types.Object, bpy.types.Light, bpy.types.NodeTree)
+
+    # Animated transforms are reported with the 'transform' update flag, so their values need no check.
+    _TRANSFORM_PATHS = frozenset((
+        'location', 'rotation_euler', 'rotation_quaternion', 'rotation_axis_angle', 'scale',
+        'delta_location', 'delta_rotation_euler', 'delta_rotation_quaternion', 'delta_scale',
+    ))
 
     class _CurrentObjectContext:
         # This class manages a stack of the currently exported objects so that the exporting
@@ -304,6 +521,9 @@ class ExporterContext:
         # True if this is an export-only job.
         self.exportOnly: bool = False
 
+        # True for a production export that renders the animation in Vantage.
+        self.vantageAnimation: bool = False
+
         # The number of the frame being currently exported. This may be outside the animation
         # range if motion blur is active.
         self.currentFrame: float = 0.0
@@ -330,25 +550,34 @@ class ExporterContext:
         # Backing store for the allObjects property. None = not collected on this cycle.
         self._allObjects: set | None = None
 
+        # Backing store for the backgroundSets property. None = not collected on this cycle.
+        self._backgroundSets: list | None = None
+
         # Backing store for the referencedAttrNames properties. None = not collected on this cycle.
         self._referencedAttrNames: dict | None = None
 
         # State to carry over to the next rendering cycle
         self.persistedState = PersistedState()
 
-        # Depsgraph updates split by type. Initialised with all the keys present and empty because
-        # not every caller reaches syncSceneState() before the first read - the production path runs
-        # fur_export.syncFurInfo() first (it only consults these on incremental exports, and
-        # production is always a full export).
+        # The animated values checked by the last sync, written to persistedState.animatedValues
+        # only once the export succeeds (None drops the ID). See commitAnimatedValues().
+        self._animatedValuesToCommit: dict[int, dict | None] = {}
+
+        # Depsgraph updates split by type, rebuilt by every syncSceneState(). Initialised with all the
+        # keys present, so that a read before the first sync finds empty sets.
         # 'objTree' holds the objects whose object node tree (OBJECT, FUR or DECAL) was updated. Such
         # changes tag only the tree, since it may be shared, so _buildUpdateIndex() maps the tree to
         # the objects using it and adds them to 'shading' and 'all' as well.
+        # 'animated' holds the reported IDs whose keyframed or driven values changed. Animated values
+        # skip the properties' update callbacks and are reported with no flag (drivers) or only
+        # 'shading' (keyframes), so the passes treat these IDs as updated.
         self.dgUpdates: dict[str, set[int]] = {   #   dict[update_type, set[objTrackId]]
             'geometry':  set(),
             'transform': set(),
             'shading':   set(),
             'all':       set(),
             'objTree':   set(),
+            'animated':  set(),
         }
 
         # The originals of the Object IDs reported in dg.updates, plus the users of the updated
@@ -445,9 +674,17 @@ class ExporterContext:
         # are absent from the depsgraph, so the original cannot be recovered from it).
         self.referencedObjects: dict[int, bpy.types.Object] = {}
 
-        # A dictionary of collection => list of lights. For lights outside a collection, the collection
-        # name is an empty string. This info is used for exporting LightSelect and LightMix render channels.
+        # Track ids of the objects in dg.objects, filled in place by syncSceneState() and shared with the
+        # exporters copied from this context. Read by getWorldMatrix() and tools.isObjectVisible().
+        self.dgObjectIds: set[int] = set()
+
+        # A dictionary of top-level collection of the scene or its background set scenes => list of lights. Lights outside these collections
+        # are stored under an empty string key. This info is used for exporting LightSelect and LightMix render channels.
         self.lightCollections = {}
+
+        # The objects of background set scenes without their own LightMix render channel. No LightMix
+        # channels are exported for them.
+        self.noLightMixObjects: set[bpy.types.Object] = set()
 
         # A list of the emissive materials in the scene. Used to create LightSelects for the emissive materials
         # when 'Separate emissive materials' is active in the LighMix options.
@@ -473,6 +710,9 @@ class ExporterContext:
         # UI context data
         self.uiRegionContext: UIRegionContext = None
 
+        # Production render of a 3D view ("Viewport" in the camera dropdown of the VFB Render button)
+        self.viewSnapshot: ViewSnapshot | None = None
+
         # Per-job override of the scene's animation mode. 'AUTO' means "use Exporter.animation_mode";
         # 'ANIMATION' forces animation; 'FRAME' forces single frame.
         self.forceAnimationMode: str = 'AUTO'
@@ -494,6 +734,7 @@ class ExporterContext:
         self.activeInstancers       = other.activeInstancers
         self.persistedState         = other.persistedState
         self._allObjects            = other._allObjects
+        self._backgroundSets        = other._backgroundSets
         self._referencedAttrNames   = other._referencedAttrNames
         self.dgUpdates              = other.dgUpdates
         self.dgUpdatedObjects       = other.dgUpdatedObjects
@@ -515,6 +756,7 @@ class ExporterContext:
         self.activeGizmos           = other.activeGizmos
         self.fullExport             = other.fullExport
         self.exportOnly             = other.exportOnly
+        self.vantageAnimation       = other.vantageAnimation
         self.currentFrame           = other.currentFrame
         self.cameraOverride         = other.cameraOverride
         self.stats                  = other.stats
@@ -522,7 +764,9 @@ class ExporterContext:
         self.objectsWithTempMeshes  = other.objectsWithTempMeshes
         self.referencedPluginParams = other.referencedPluginParams
         self.referencedObjects      = other.referencedObjects
+        self.dgObjectIds            = other.dgObjectIds
         self.lightCollections       = other.lightCollections
+        self.noLightMixObjects      = other.noLightMixObjects
         self.emissiveMaterials      = other.emissiveMaterials
         self.objectContext          = other.objectContext
         self.motionBlurBuilder      = other.motionBlurBuilder
@@ -530,6 +774,7 @@ class ExporterContext:
         self.updatedMtlWithDisplacement = other.updatedMtlWithDisplacement
         self.updatedMtlWithQuickCaustics = other.updatedMtlWithQuickCaustics
         self.uiRegionContext             = other.uiRegionContext
+        self.viewSnapshot                = other.viewSnapshot
         self.forceAnimationMode     = other.forceAnimationMode
         self.exportProgress         = other.exportProgress
         self.objCollectionMap       = other.objCollectionMap
@@ -574,12 +819,37 @@ class ExporterContext:
 
     @property
     def sceneObjects(self):
-        return self.ctx.scene.objects
+        """ The objects of the scene, followed by those Blender renders from its background sets.
+            With background sets this is not a bpy collection - only iteration, len(), 'in' (by name)
+            and get() work.
+        """
+        if not self.backgroundSets:
+            return self.ctx.scene.objects
+        return _SceneObjectsWithSets(self.ctx.scene, self.backgroundSets, self.persistedState.backgroundSetObjects)
+
+    @property
+    def backgroundSets(self) -> list[tuple[bpy.types.Scene, bpy.types.ViewLayer]]:
+        """ The scene's chain of background sets - see getBackgroundSets(). """
+        if self._backgroundSets is None:
+            self._backgroundSets = getBackgroundSets(self.ctx.scene)
+
+        return self._backgroundSets
+
+    def viewLayerOf(self, obj: bpy.types.Object) -> bpy.types.ViewLayer | None:
+        """ The view layer that decides the visibility of 'obj': that of the background set it comes
+            from, or None (the active view layer) for the scene's own objects. Object.visible_get()
+            is False for an object that is not in the view layer it is asked about.
+        """
+        if (index := self.persistedState.backgroundSetObjects.get(getObjTrackId(obj))) is None:
+            return None
+
+        sets = self.backgroundSets
+        return sets[index][1] if index < len(sets) else None
 
     @property
     def allObjects(self):
-        """ Every object in the scene, including those from linked collections (which are not in the
-            scene's depsgraph).
+        """ Every object in the scene and its background sets, including those from linked collections
+            (which are not in the scene's depsgraph).
 
             Collected by _syncAllObjects() when the scene topology changed, and on demand otherwise.
             Never cached across export cycles - see PersistedState.allObjectsTrackIds - so it can
@@ -652,7 +922,7 @@ class ExporterContext:
 
     def syncSceneState(self):
         """ Collect the scene-wide state the export passes depend on: the depsgraph update index,
-            the active instancers and the list of all scene objects.
+            the active instancers, the list of all scene objects and the objects in dg.objects.
 
             Everything here used to be recomputed by walking the whole scene (and every instance)
             on each interactive update. Now only the update index is built unconditionally; the
@@ -662,8 +932,14 @@ class ExporterContext:
             NOTE: the active-instancer snapshot is deliberately NOT part of this call -
             syncActiveInstancers() has to run after GeometryExporter.syncObjVisibility(). See there.
         """
+        # Production reuses the context for every animation frame.
+        self._backgroundSets = None
+
         self._buildUpdateIndex()
         self._syncAllObjects()
+
+        self.dgObjectIds.clear()
+        self.dgObjectIds.update(getObjTrackId(o) for o in self.dg.objects)
 
 
     def resetSceneStats(self):
@@ -685,10 +961,14 @@ class ExporterContext:
         """ Index dg.updates once into the per-type sets the exporters query, and derive the
             signals the incremental passes are driven by. """
         geometry, transform, shading, allIds = set(), set(), set(), set()
+        animated = set()
         updatedObjects = set()
         structural = False
         collection = False
         updatedObjTrees = set()
+
+        # Whatever a previous, failed export staged is checked again.
+        self._animatedValuesToCommit = {}
 
         for u in self.dg.updates:
             original = u.id.original
@@ -701,6 +981,13 @@ class ExporterContext:
             if u.is_updated_shading:
                 shading.add(original.session_uid)
 
+            if isinstance(original, self._ANIMATED_VALUE_TYPES) and hasAnimationData(original):
+                if u.is_updated_transform or u.is_updated_geometry:
+                    # Every pass already treats the ID as updated, so its values need no check.
+                    self._animatedValuesToCommit[original.session_uid] = None
+                elif self._animatedValuesChanged(u.id):
+                    animated.add(original.session_uid)
+
             if isinstance(original, bpy.types.Object):
                 updatedObjects.add(original)
             elif isinstance(original, (bpy.types.Scene, bpy.types.ViewLayer, bpy.types.Collection)):
@@ -709,9 +996,10 @@ class ExporterContext:
                 collection = collection or isinstance(original, bpy.types.Collection)
             elif isinstance(original, bpy.types.NodeTree) and hasattr(original, 'vray') \
                     and (original.vray.tree_type in OBJECT_TREE_TYPES) \
-                    and (u.is_updated_geometry or u.is_updated_transform or u.is_updated_shading):
+                    and (u.is_updated_geometry or u.is_updated_transform or u.is_updated_shading
+                         or (original.session_uid in animated)):
                 # A flagless report carries no render change, e.g. selecting a node or moving
-                # one that is not connected to the output.
+                # one that is not connected to the output - unless a driven value changed.
                 updatedObjTrees.add(original.session_uid)
 
         # Trees which are not part of the depsgraph yet are recorded by tagObjectTree()
@@ -735,15 +1023,99 @@ class ExporterContext:
             'shading':   shading,
             'all':       allIds,
             'objTree':   objTreeUsers,
+            'animated':  animated,
         }
         self.dgUpdatedObjects = updatedObjects
         self.structuralUpdate = structural
         self.collectionUpdate = collection
 
 
+    def _animatedValuesChanged(self, evaluatedId) -> bool:
+        """ Whether a value written by the ID's keyframes or drivers changed since the last successful
+            export that checked the ID. Blender reports every keyframed ID on every frame change,
+            changed or not.
+        """
+        values = self._getAnimatedValues(evaluatedId)
+        uid = evaluatedId.original.session_uid
+
+        if not values:
+            # None: NLA tracks, which are not checked. {}: nothing but transforms is animated.
+            self._animatedValuesToCommit[uid] = None
+            return values is None
+
+        self._animatedValuesToCommit[uid] = values
+        return self.persistedState.animatedValues.get(uid) != values
+
+
+    @staticmethod
+    def _getAnimatedValues(evaluatedId) -> dict | None:
+        """ The current values of the properties written by the ID's keyframes and drivers, keyed by
+            (data_path, array_index). Transform channels are left out, and so are the ID's custom
+            properties (e.g. rig controls), which are not exported.
+
+            Returns None if the ID has NLA tracks, whose channels are not collected.
+        """
+        original = evaluatedId.original
+        anim = getattr(original, 'animation_data', None)
+        if anim is None:
+            return {}
+        if anim.nla_tracks:
+            return None
+
+        values = {}
+        for fc in itertools.chain(getFCurves(original), anim.drivers):
+            path = fc.data_path
+            if fc.mute or (path in __class__._TRANSFORM_PATHS) or path.startswith('['):
+                continue
+            try:
+                value = evaluatedId.path_resolve(path)
+                if isinstance(value, set):
+                    # An enum flag property, which resolves to the set of its enabled items.
+                    value = frozenset(value)
+                elif not isinstance(value, (bool, int, float, str)):
+                    value = value[fc.array_index]
+            except (ValueError, IndexError, TypeError):
+                # The path does not resolve, so the F-curve writes nothing.
+                value = None
+            values[(path, fc.array_index)] = value
+
+        return values
+
+
+    def commitAnimatedValues(self):
+        """ Record the animated values checked by the last syncSceneState(). Called once its export
+            has succeeded, so that a failed export does not hide the changes from its retry.
+        """
+        snapshot = self.persistedState.animatedValues
+        for uid, values in self._animatedValuesToCommit.items():
+            if values is None:
+                snapshot.pop(uid, None)
+            else:
+                snapshot[uid] = values
+        self._animatedValuesToCommit = {}
+
+        if self.structuralUpdate and snapshot:
+            # Deleted IDs are only noticed together with a structural change. A live ID dropped here
+            # (e.g. an embedded tree) is just counted as changed on its next check.
+            liveIds = {idBlock.session_uid for idBlock in itertools.chain(bpy.data.objects, bpy.data.lights, bpy.data.node_groups)}
+            for uid in [uid for uid in snapshot if uid not in liveIds]:
+                del snapshot[uid]
+
+
     def _collectAllObjects(self):
-        """ Walk the scene for the set backing the allObjects property. """
+        """ Walk the scene for the set backing the allObjects property, recording which of the
+            objects come from its background sets.
+        """
         allObjects = set(self.ctx.scene.objects)
+
+        # An object linked to more than one of the scenes counts as the nearest one's.
+        setObjects = {}
+        for index, (setScene, _) in enumerate(self.backgroundSets):
+            for obj in setScene.objects:
+                if obj not in allObjects:
+                    allObjects.add(obj)
+                    setObjects[getObjTrackId(obj)] = index
+        self.persistedState.backgroundSetObjects = setObjects
 
         for coll in [c for c in bpy.data.collections if c.library is not None]:
             allObjects.update(coll.all_objects)
@@ -893,6 +1265,13 @@ class ExporterContext:
         self.referencedObjects.setdefault(objTrackId, obj)
 
 
+    def getWorldMatrix(self, obj: bpy.types.Object) -> mathutils.Matrix:
+        """ The world matrix of 'obj', also when it is a hidden object exported because it is referenced,
+            see matrix_utils.getWorldMatrix().
+        """
+        return matrix_utils.getWorldMatrix(self.dg, obj, lambda o: getObjTrackId(o) in self.dgObjectIds)
+
+
     def linkPluginToRenderChannel(self, pluginName: str, channelLinkAttr: str, renderChannelPlugin: AttrPlugin):
         """ Store information about a link from a plugin to a render channel, i.e. that the plugin
             output should be visible in a render channel.
@@ -903,6 +1282,38 @@ class ExporterContext:
             renderChannelPlugin (AttrPlugin): the render channel plugin
         """
         self.registerReferencedPluginParam(pluginName, channelLinkAttr, renderChannelPlugin, append=True)
+
+
+class _SceneObjectsWithSets:
+    """ ExporterContext.sceneObjects of a scene with background sets. """
+
+    def __init__(self, scene: bpy.types.Scene, backgroundSets: list, setObjectIds: dict[int, int]):
+        self._scene = scene
+        self._sets = backgroundSets
+        self._setObjectIds = setObjectIds
+
+    def _isFromSet(self, obj: bpy.types.Object, index: int):
+        return self._setObjectIds.get(getObjTrackId(obj)) == index
+
+    def __iter__(self):
+        yield from self._scene.objects
+        for index, (setScene, _) in enumerate(self._sets):
+            yield from (obj for obj in setScene.objects if self._isFromSet(obj, index))
+
+    def __len__(self):
+        return sum(1 for _ in self)
+
+    def __contains__(self, name: str):
+        # By name, like bpy_prop_collection.
+        return self.get(name) is not None
+
+    def get(self, name: str, default=None):
+        if (obj := self._scene.objects.get(name)) is not None:
+            return obj
+        for index, (setScene, _) in enumerate(self._sets):
+            if ((obj := setScene.objects.get(name)) is not None) and self._isFromSet(obj, index):
+                return obj
+        return default
 
 
 class ExporterBase(ExporterContext):
@@ -1208,6 +1619,8 @@ class AttrListValue:
     def __eq__(self, other):
         return self.attrList == other.attrList
 
+    __hash__ = None  # mutable
+
 
 # This definition lets the class use type hints for its own type
 TSceneStats = TypeVar("TSceneStats", bound="SceneStats")
@@ -1401,6 +1814,12 @@ class NodeContext:
         # Stack of composed transforms. The last transform is the active one (if there is one).
         self.transformStack = []
 
+        # True while exporting the shader on a material's Volume socket
+        self.isVolume = False
+
+        # The volume grids read by the Cycles Attribute nodes exported in a volume shader
+        self.volumeGrids = set()
+
         # Reset the error list for each node tree that is to be exported
         __class__._errorList = set()
 
@@ -1448,7 +1867,7 @@ class NodeContext:
     def getTreeType(self):
         return self.ntree.vray.tree_type
 
-    def cacheNodePlugin(self, node: bpy.types.Node, attrPlugin: AttrPlugin = AttrPlugin(), outputId = None):
+    def cacheNodePlugin(self, node: bpy.types.Node, attrPlugin: AttrPlugin = AttrPlugin(), outputId = None):  # noqa: B008
         """ Caches the AttrPlugin of already exported V-Ray node.
             If the node doesn't have corresponding AttrPlugin, an empty one is added.
         """
@@ -1518,4 +1937,4 @@ class LinkInfo:
     OBJECT_DATA = 'OBJECT_DATA'
 
     linkType: str = OBJECTS
-    fnFilter: function = lambda obj: True
+    fnFilter: Callable = lambda obj: True

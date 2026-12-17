@@ -212,6 +212,7 @@
                 "name": "general",
                 "label": "General",
                 "default_closed": false,
+                "header_draw": "widgetDrawPresets",
                 "attrs": [
                     {
                         "name": "distribution"

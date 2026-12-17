@@ -69,6 +69,7 @@ namespace VRayForBlender::Assets
 {
 
 using PointCloudData     = Interop::PointCloudData;
+using GaussianSplatData  = Interop::GaussianSplatData;
 using InstancerCloudData = Interop::InstancerData;
 
 AttrValue exportPointCloud(const PointCloudData& pc, ZmqExporter& exporter)
@@ -100,6 +101,63 @@ AttrValue exportPointCloud(const PointCloudData& pc, ZmqExporter& exporter)
 	pcDesc.add("colors", colors);
 
 	return exporter.exportPlugin(pcDesc);
+}
+
+
+AttrValue exportGaussianSplats(const GaussianSplatData& gs, ZmqExporter& exporter)
+{
+	const int numPts = static_cast<int>(gs.positions.size());
+
+	vassert(gs.radianceBase.size() == gs.positions.size());
+	vassert(gs.scales.size() == gs.positions.size());
+	vassert(gs.rotations.size() == gs.positions.size());
+
+	// Blender stores complete SH bands up to degree 4: 0, 3, 8, 15 or 24 coefficients per channel
+	// beyond the DC term. GeomGaussians supports up to degree 3, so the extra band is dropped.
+	int degree = 0;
+	while (degree < 3 && static_cast<int>(gs.sh.size()) >= (degree + 2) * (degree + 2) - 1) {
+		++degree;
+	}
+	const int numSHPerChannel = (degree + 1) * (degree + 1);
+
+	std::vector<float> opacities(numPts);
+	std::vector<float> orientations(4 * static_cast<size_t>(numPts));
+	std::vector<float> sphericalHarmonics(3 * static_cast<size_t>(numSHPerChannel) * numPts);
+
+	float* quat = orientations.data();
+	float* sph  = sphericalHarmonics.data();
+	for (int i = 0; i < numPts; ++i) {
+		const float (&base)[4] = gs.radianceBase[i];
+		opacities[i] = base[3];
+
+		// Blender quaternions are w, x, y, z; GeomGaussians expects x, y, z, w.
+		const float (&rot)[4] = gs.rotations[i];
+		*quat++ = rot[1];
+		*quat++ = rot[2];
+		*quat++ = rot[3];
+		*quat++ = rot[0];
+
+		// RGB triplets, DC term first, as GeomGaussians reads them from a .ply file.
+		*sph++ = base[0];
+		*sph++ = base[1];
+		*sph++ = base[2];
+		for (int k = 0; k < numSHPerChannel - 1; ++k) {
+			const float (&c)[3] = gs.sh[k][i];
+			*sph++ = c[0];
+			*sph++ = c[1];
+			*sph++ = c[2];
+		}
+	}
+
+	PluginDesc gsDesc(gs.name, "GeomGaussians");
+	gsDesc.add("gs_positions", arrayToAttrListVec3(reinterpret_cast<const float*>(gs.positions.data()), numPts));
+	gsDesc.add("gs_orientations", AttrListFloat(std::move(orientations)));
+	gsDesc.add("gs_scales", arrayToAttrListVec3(reinterpret_cast<const float*>(gs.scales.data()), numPts));
+	gsDesc.add("gs_opacities", AttrListFloat(std::move(opacities)));
+	gsDesc.add("gs_spherical_harmonics", AttrListFloat(std::move(sphericalHarmonics)));
+	gsDesc.add("gs_spherical_harmonics_degree", degree);
+
+	return exporter.exportPlugin(gsDesc);
 }
 
 

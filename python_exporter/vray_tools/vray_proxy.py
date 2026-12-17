@@ -5,6 +5,8 @@
 
 import math
 import struct
+import uuid
+from dataclasses import dataclass, field
 from pathlib import PurePath
 import os
 from io import BufferedReader
@@ -57,7 +59,7 @@ def runVRayTools(cmd: list[str]):
 
 
 def _dumpMeshFile(meshFile: str, binFile: str, previewType: int, previewFaces: int, flipAxis: int,
-                  visibility: tuple[list[str], int] = None):
+                  visibility: tuple[list[str], int] = None, anim: 'ProxyAnimParams' = None):
     """ Run vraytools utility to dump the requested data from a mesh file (.vrmesh, .abc etc) into a simplified
         binary format which can that be easily loaded by the Python code.
 
@@ -71,6 +73,8 @@ def _dumpMeshFile(meshFile: str, binFile: str, previewType: int, previewFaces: i
         visibility  (tuple[list[str], int], optional): the full paths in the Object Hierarchy's
                             visibility list and the list type (0 Exclude, 1 Include). The dump then
                             holds only the visible objects. None dumps them all.
+        anim        (ProxyAnimParams, optional): the frame of an animated file to dump. None dumps
+                            frame 0.
     Returns:
         str | None: Error message on failure, None on success
     """
@@ -85,6 +89,9 @@ def _dumpMeshFile(meshFile: str, binFile: str, previewType: int, previewFaces: i
     cmd.extend(['-previewType', str(previewType)])
     cmd.extend(['-previewFaces', str(previewFaces)])
     cmd.extend(['-flipAxis', str(flipAxis)])
+
+    if anim is not None:
+        cmd.extend(anim.toArgs())
 
     # The paths go in a file rather than on the command line: a proxy can hold thousands of objects
     # and their full paths are long, which would run into the command-line length limit.
@@ -166,8 +173,21 @@ def _dumpVrSceneFile(sceneFile: str, binFile: str, previewType: int, previewFace
     return None
 
 
+def _tempBinFile(filePath: str, tempDir: str = None):
+    """ A .vrbin path of its own for one dump of filePath. Unique, because the animated preview reads
+        the same file from several threads at once.
+    """
+    if tempDir is None:
+        tempDir = path_utils.getV4BTempDir()
+    else:
+        # Passed in without being created - see snapshotProxyPreviewRequest().
+        os.makedirs(tempDir, exist_ok=True)
+
+    return str(PurePath(tempDir, f"{PurePath(filePath).stem}_{uuid.uuid4().hex}.vrbin"))
+
+
 def _generateScenePreview(filePath: str, previewType: str, previewFaces: int, flipAxis: int):
-    binMeshFile = str(PurePath(path_utils.getV4BTempDir(), PurePath(filePath).stem).with_suffix('.vrbin'))
+    binMeshFile = _tempBinFile(filePath)
 
     if err := _dumpVrSceneFile(filePath, binMeshFile, _PREVIEW_TYPES[previewType], previewFaces, flipAxis):
         return None, err
@@ -212,8 +232,18 @@ def _getShaders(objects: dict):
     return None
 
 
+def _getNumFrames(objects: dict):
+    """ The frame count of the file out of a .vrbin, or None when the dump does not carry it. """
+    for meshData in objects.values():
+        if (numFrames := meshData.get('num_frames')) is not None:
+            return numFrames
+
+    return None
+
+
 def _generateProxyPreview(filePath: str, previewType: str, previewFaces: int, flipAxis: int,
-                          outExtras: dict = None, visibility: tuple[list[str], int] = None):
+                          outExtras: dict = None, visibility: tuple[list[str], int] = None,
+                          anim: 'ProxyAnimParams' = None, tempDir: str = None):
     """ Get mesh data from a .vrmesh or .abc file, or a file compatible with VRayScene.
 
     Args:
@@ -225,21 +255,24 @@ def _generateProxyPreview(filePath: str, previewType: str, previewFaces: int, fl
         flipAxis    (int): one of the GeomMeshFile.flip_axis values
         outExtras   (dict, optional): filled with whatever else the same dump produced -
                             'boxes' (the bounding box mesh), 'bounds' (the single box covering the
-                            whole file), 'objectNames' and 'shaders'. One read of the file yields
+                            whole file), 'objectNames', 'shaders' and 'numFrames'. One read of the file yields
                             them all, so asking for them here is what spares the caller a second and
                             a third run of the tool. Any of them may be missing: an older
                             'vraytools' writes only the geometry.
         visibility  (tuple[list[str], int], optional): see _dumpMeshFile(). When given, the objects
                             the list hides are left out of the dumped geometry.
+        anim        (ProxyAnimParams, optional): see _dumpMeshFile().
+        tempDir     (str, optional): where to write the dump. Pass it when calling off the main
+                            thread - looking it up touches bpy.
     Returns:
         tuple(dict[str,list], str) | tuple(None, str):
             tuple of mesh data (vertices, faces) and empty string on success, or None and an error message on failure.
 
     """
-    binMeshFile = str(PurePath(path_utils.getV4BTempDir(), PurePath(filePath).stem).with_suffix('.vrbin'))
+    binMeshFile = _tempBinFile(filePath, tempDir)
 
     if err := _dumpMeshFile(filePath, binMeshFile, _PREVIEW_TYPES[previewType], previewFaces, flipAxis,
-                            visibility):
+                            visibility, anim):
         return None, err
 
     objects = vray_proxy.readBinMeshFile(binMeshFile)
@@ -259,6 +292,8 @@ def _generateProxyPreview(filePath: str, previewType: str, previewFaces: int, fl
             outExtras['objectNames'] = objectNames
         if (shaders := _getShaders(objects)) is not None:
             outExtras['shaders'] = shaders
+        if (numFrames := _getNumFrames(objects)) is not None:
+            outExtras['numFrames'] = numFrames
 
     return meshData, ""
 
@@ -278,7 +313,7 @@ def readProxyObjectNames(filePath: str, outShaders: list = None):
         tuple(list[str], str): the object names in file order and an empty string on success,
             or an empty list and an error message on failure.
     """
-    binMeshFile = str(PurePath(path_utils.getV4BTempDir(), PurePath(filePath).stem).with_suffix('.vrbin'))
+    binMeshFile = _tempBinFile(filePath)
 
     if err := _dumpMeshFile(filePath, binMeshFile, _PREVIEW_TYPES['ObjectList'], 0, 0):
         return [], err
@@ -296,9 +331,11 @@ def readProxyObjectNames(filePath: str, outShaders: list = None):
 
 
 def _generatePreview(filePath: str, previewType: str, previewFaces: int, flipAxis: int, isProxy: bool,
-                     outExtras: dict = None, visibility: tuple[list[str], int] = None):
+                     outExtras: dict = None, visibility: tuple[list[str], int] = None,
+                     anim: 'ProxyAnimParams' = None, tempDir: str = None):
     if isProxy:
-        return _generateProxyPreview(filePath, previewType, previewFaces, flipAxis, outExtras, visibility)
+        return _generateProxyPreview(filePath, previewType, previewFaces, flipAxis, outExtras, visibility,
+                                     anim, tempDir)
     else:
         # A VRayScene dump carries the geometry alone - its bounding boxes come from a separate
         # ScenePreview built with usePreview=false, so they cannot ride along.
@@ -505,18 +542,29 @@ def _anchorBox(bboxData: dict, extras: dict, outInfo: dict = None):
     return bboxData['vertices'][:8]
 
 
-def _constructPointPreview(proxyPropGroup: dict, meshFilePath: str, isProxy: bool, outObjectNames: list = None,
-                           outShaders: list = None, visibility: tuple[list[str], int] = None,
-                           outInfo: dict = None):
-    """ Fill mesh data for a point preview """
-    proxyPropGroup['num_preview_faces'] = 0
+def _recordNumFrames(extras: dict, outInfo: dict):
+    if (outInfo is not None) and (numFrames := extras.get('numFrames')) is not None:
+        outInfo['numFrames'] = numFrames
 
+
+def _constructPointPreview(proxyPropGroup, meshFilePath: str, isProxy: bool, outObjectNames: list = None,
+                           outShaders: list = None, visibility: tuple[list[str], int] = None, outInfo: dict = None):
+    """ _readPointPreview() with the settings of a property group. The caller sets num_preview_faces to 0. """
+    return _readPointPreview(meshFilePath, int(proxyPropGroup.flip_axis), isProxy, outObjectNames, outShaders,
+                             visibility, outInfo)
+
+
+def _readPointPreview(meshFilePath: str, flipAxis: int, isProxy: bool, outObjectNames: list = None,
+                      outShaders: list = None, visibility: tuple[list[str], int] = None, outInfo: dict = None,
+                      anim: 'ProxyAnimParams' = None, tempDir: str = None):
+    """ Fill mesh data for a point preview. Touches no Blender data, so it can run on any thread. """
     extras = {}
-    bboxData, err = _generatePreview(meshFilePath, 'Boxes', 0, int(proxyPropGroup.flip_axis), isProxy, extras,
-                                     visibility)
+    bboxData, err = _generatePreview(meshFilePath, 'Boxes', 0, flipAxis, isProxy, extras, visibility, anim, tempDir)
 
     if not bboxData:
         return None, None, err
+
+    _recordNumFrames(extras, outInfo)
 
     if outObjectNames is not None and 'objectNames' in extras:
         outObjectNames[:] = extras['objectNames']
@@ -567,18 +615,27 @@ def _constructPointPreview(proxyPropGroup: dict, meshFilePath: str, isProxy: boo
     return bboxData, boxVertices, None
 
 
-def _constructPreview(proxyPropGroup: dict, meshFilePath: str, isProxy: bool, resetNumFaces=False,
+def _constructPreview(proxyPropGroup, meshFilePath: str, isProxy: bool, resetNumFaces=False,
                       outObjectNames: list = None, outShaders: list = None,
                       visibility: tuple[list[str], int] = None, outInfo: dict = None):
-    """ Fill mesh data for a non-point preview """
-
+    """ _readPreview() with the settings of a property group. """
     numFaces = proxyPropGroup.num_preview_faces if not resetNumFaces else getPropertyDefaultValue(proxyPropGroup, 'num_preview_faces')
 
+    return _readPreview(meshFilePath, proxyPropGroup.previewType, numFaces, int(proxyPropGroup.flip_axis), isProxy,
+                        outObjectNames, outShaders, visibility, outInfo)
+
+
+def _readPreview(meshFilePath: str, previewType: str, numFaces: int, flipAxis: int, isProxy: bool,
+                 outObjectNames: list = None, outShaders: list = None, visibility: tuple[list[str], int] = None,
+                 outInfo: dict = None, anim: 'ProxyAnimParams' = None, tempDir: str = None):
+    """ Fill mesh data for a non-point preview. Touches no Blender data, so it can run on any thread. """
     extras = {}
-    meshData, err = _generatePreview(meshFilePath, proxyPropGroup.previewType, numFaces,
-                                     int(proxyPropGroup.flip_axis), isProxy, extras, visibility)
+    meshData, err = _generatePreview(meshFilePath, previewType, numFaces, flipAxis, isProxy, extras, visibility,
+                                     anim, tempDir)
     if err:
         return None, None, err
+
+    _recordNumFrames(extras, outInfo)
 
     if len(meshData['faces']) == 0 and visibility is None:
         # With a visibility list in play an empty mesh is a legitimate answer - everything in the
@@ -591,7 +648,7 @@ def _constructPreview(proxyPropGroup: dict, meshFilePath: str, isProxy: bool, re
     if outShaders is not None and 'shaders' in extras:
         outShaders[:] = extras['shaders']
 
-    if proxyPropGroup.previewType == 'Boxes':
+    if previewType == 'Boxes':
         bboxData = meshData
     elif 'bounds' in extras:
         # The dump already carried the only box the anchor needs, so there is nothing more to read.
@@ -602,8 +659,8 @@ def _constructPreview(proxyPropGroup: dict, meshFilePath: str, isProxy: bool, re
         # The dump did not carry the boxes: a VRayScene, or an older 'vraytools' that writes only
         # the geometry. Read them separately, as this always used to.
         bboxExtras = {}
-        bboxData, err = _generatePreview(meshFilePath, 'Boxes', 0, int(proxyPropGroup.flip_axis), isProxy,
-                                         bboxExtras, visibility)
+        bboxData, err = _generatePreview(meshFilePath, 'Boxes', 0, flipAxis, isProxy, bboxExtras, visibility,
+                                         anim, tempDir)
         if err:
             return None, None, err
 
@@ -626,118 +683,315 @@ def _applyTransformToVertex(vertex: Vector, mat: Matrix):
     return vertex @ mat.to_3x3().transposed() + mat.to_translation()
 
 
+def _hasSameTopology(mesh: bpy.types.Mesh, numVertices: int, faces: np.ndarray):
+    """ True when the mesh already holds exactly these triangles over this many vertices. """
+    flatFaces = np.ascontiguousarray(faces, dtype=np.int32).ravel()
+    if (len(mesh.vertices) != numVertices) or (len(mesh.loops) != len(flatFaces)) \
+            or (len(mesh.polygons) * 3 != len(flatFaces)):
+        return False
+
+    loopVertices = np.empty(len(flatFaces), dtype=np.int32)
+    mesh.loops.foreach_get('vertex_index', loopVertices)
+    return np.array_equal(loopVertices, flatFaces)
+
+
 def _replaceObjMesh(mesh: bpy.types.Mesh, meshData):
     # Replace object's mesh using fast foreach_set path
     faces = meshData['faces']
     numFaces = len(faces)
+    vertices = meshData['vertices']
 
-    from vray_blender.lib.mesh_build_utils import buildTriMeshBase
-    tempMesh = buildTriMeshBase("VRayProxyPreviewTemporary", meshData['vertices'], faces)
-    tempMesh.update()
+    if _hasSameTopology(mesh, len(vertices), faces):
+        # The usual case between the frames of an animated proxy - only the points move, and
+        # rebuilding the mesh would cost far more than moving them.
+        mesh.vertices.foreach_set('co', np.ascontiguousarray(vertices, dtype=np.float32).ravel())
+        needsUpdate = True
+    else:
+        from vray_blender.lib.mesh_build_utils import buildTriMeshBase
+        tempMesh = buildTriMeshBase("VRayProxyPreviewTemporary", vertices, faces)
+        tempMesh.update()
 
-    blender_utils.replaceObjectMesh(mesh, tempMesh)
-    bpy.data.meshes.remove(tempMesh)
+        blender_utils.replaceObjectMesh(mesh, tempMesh)     # updates the mesh
+        bpy.data.meshes.remove(tempMesh)
+        needsUpdate = False
 
     shaders = meshData.get('shaders')
     materialIDs = meshData.get('material_ids')
     if shaders and materialIDs is not None and len(materialIDs) == numFaces:
         numSlots = len(mesh.materials)
-        if numSlots > 0:
-            # The slot index is the shader ID itself, not the shader's position in the list:
-            # _addMaterialSlotsForProxyShaders() fills the gaps with empty slots, and the exporter
-            # numbers the MtlMulti 'ids_list' by slot index. Compacting the IDs here instead would
-            # show a face with a different material than it renders with, whenever they have gaps.
-            matArray = np.clip(materialIDs, 0, numSlots - 1)
-            attr = mesh.attributes.get("material_index") or \
-                   mesh.attributes.new("material_index", 'INT', 'FACE')
-            attr.data.foreach_set("value", matArray)
-            mesh.update()
+        # The slot index is the shader ID itself, not the shader's position in the list:
+        # _addMaterialSlotsForProxyShaders() fills the gaps with empty slots, and the exporter
+        # numbers the MtlMulti 'ids_list' by slot index. Compacting the IDs here instead would
+        # show a face with a different material than it renders with, whenever they have gaps.
+        # A new proxy has no slots yet - the import creates them after the preview is loaded, one
+        # per shader ID - so its IDs are written as they are, to line up with those slots.
+        matArray = np.clip(materialIDs, 0, numSlots - 1) if numSlots else materialIDs
+        attr = mesh.attributes.get("material_index") or \
+               mesh.attributes.new("material_index", 'INT', 'FACE')
+        attr.data.foreach_set("value", matArray)
+        needsUpdate = True
+
+    if needsUpdate:
+        mesh.update()
 
 
-def loadVRayProxyPreviewMesh(geomMeshFile, filePath: str, animFrame = 0, outMetadata: dict = None):
-    """ Load the preview voxel from a .vrmesh file, if any.
+class ProxyAnimType:
+    """ The values of GeomMeshFile.anim_type """
+    Loop     = 0
+    Once     = 1
+    PingPong = 2
+    Still    = 3
 
-        Returns: None on success, error message on error.
-        If outMetadata is provided, it will be populated with shader and UV channel info.
+
+# GeomMeshFile.anim_override: 'Frame' pins the proxy to anim_frame.
+_ANIM_OVERRIDE_FRAME = '2'
+
+
+@dataclass(frozen=True)
+class ProxyAnimParams:
+    """ The frame of an animated proxy file to read, in the terms 'vraytools' takes it. """
+    animType:   int   = ProxyAnimType.Loop
+    animSpeed:  float = 1.0
+    animOffset: float = 0.0
+    fps:        float = 24.0
+
+    def toArgs(self) -> list[str]:
+        return ['-animType', str(self.animType), '-animSpeed', repr(self.animSpeed),
+                '-animOffset', repr(self.animOffset), '-fps', repr(self.fps)]
+
+
+def sceneFps(scene: bpy.types.Scene):
+    return scene.render.fps / scene.render.fps_base
+
+
+def _toFloat32(value: float):
+    # The tool parses the offset into a float32. Rounding it the same way here is what lets
+    # resolveProxyFrame() see the value the read sees.
+    return float(np.float32(value))
+
+
+def proxyPreviewAnimParams(geomMeshFile, frame: float, fps: float) -> ProxyAnimParams:
+    """ The parameters that read the frame of the file V-Ray renders at scene frame 'frame'.
+
+        A standalone read evaluates the animation at time 0, so the scene frame goes into the
+        offset, the same as in V-Ray for Cinema 4D. Mirrors GeomMeshFile::getFrameIndex() for a
+        single file - anim_start/anim_length only apply to file name patterns.
     """
-    mesh = geomMeshFile.id_data
-    isNewMesh = hasShadowedAttrChanged(geomMeshFile, 'file')
+    if geomMeshFile.anim_override == _ANIM_OVERRIDE_FRAME:
+        # The renderer takes anim_frame as it is, and the file wraps it - a loop at time 0.
+        return ProxyAnimParams(ProxyAnimType.Loop, 1.0, _toFloat32(geomMeshFile.anim_frame), fps)
 
-    absFilePath = bpy.path.abspath(filePath)
-    if ( fileExt:= PurePath(absFilePath).suffix) not in ('.vrmesh', '.abc'):
-        return f"File format {fileExt} is not supported by V-Ray Proxy"
+    animType = int(geomMeshFile.anim_type)
+    offset = geomMeshFile.anim_offset
+    if animType != ProxyAnimType.Still:
+        offset += frame * geomMeshFile.anim_speed
+
+    return ProxyAnimParams(animType, geomMeshFile.anim_speed, _toFloat32(offset), fps)
+
+
+def proxyPreviewFollowsTimeline(geomMeshFile):
+    """ Whether the settings make the preview change with the scene frame. Whether the file has
+        more than one frame to show is a separate question.
+    """
+    return (geomMeshFile.anim_override != _ANIM_OVERRIDE_FRAME) \
+        and (int(geomMeshFile.anim_type) != ProxyAnimType.Still) \
+        and (geomMeshFile.anim_speed != 0.0)
+
+
+def resolveProxyFrame(anim: ProxyAnimParams, numFrames: int, isAlembic: bool):
+    """ The frame of the file a read with these parameters gets: VUtils::calcFrameIndex() at time 0,
+        which is how the read evaluates it.
+    """
+    if numFrames <= 1:
+        return 0
+
+    offset = anim.animOffset
+    match anim.animType:
+        case ProxyAnimType.Once | ProxyAnimType.Still:
+            frame = min(max(offset, 0.0), numFrames - 1.0)
+        case ProxyAnimType.PingPong:
+            period = 2 * numFrames - 2
+            frame = math.fmod(offset, period)
+            if frame < 0:
+                frame += period
+            if frame >= numFrames:
+                frame = period - frame
+        case _:
+            frame = math.fmod(offset, numFrames)
+            if frame < 0:
+                frame += numFrames
+
+    # A .vrmesh shows whole frames, Alembic interpolates between its samples.
+    return round(frame, 3) if isAlembic else math.floor(frame)
+
+
+@dataclass(frozen=True)
+class ProxyPreviewRequest:
+    """ What a proxy preview read needs, taken from the property group on the main thread so that
+        readProxyPreview() can run on any thread.
+    """
+    filePath:    str
+    previewType: str
+    numFaces:    int
+    flipAxis:    int
+    visibility:  tuple[tuple[str, ...], int] | None
+    anim:        ProxyAnimParams
+    tempDir:     str = field(compare=False)
+
+    @property
+    def sourceKey(self):
+        """ Everything that selects the geometry, except the frame. """
+        numFaces = self.numFaces if self.previewType == 'Preview' else 0
+        return (self.filePath, self.previewType, numFaces, self.flipAxis, self.visibility)
+
+
+@dataclass
+class ProxyPreviewResult:
+    request:      ProxyPreviewRequest
+    err:          str = None
+    meshData:     dict = None           # The geometry, with the 4 anchor vertices appended
+    boxVertices:  np.ndarray = None
+    basisMatrix:  Matrix = None
+    basisIndices: list = None
+    objectNames:  list = field(default_factory=list)
+    shaders:      list = field(default_factory=list)
+    numFrames:    int = -1              # -1 when the tool did not report it
+
+    def nbytes(self):
+        arrays = list((self.meshData or {}).values()) + [self.boxVertices]
+        return sum(a.nbytes for a in arrays if isinstance(a, np.ndarray))
+
+
+def proxyPreviewKey(request: ProxyPreviewRequest, numFrames: int):
+    """ Identifies the geometry a request reads. Once the frame count is known, the scene frames
+        that a loop or a clamp maps onto the same frame of the file share a key.
+    """
+    if numFrames < 0:
+        return (request.sourceKey, request.anim)
+
+    if isAlembicFile(request.filePath):
+        return (request.sourceKey, resolveProxyFrame(request.anim, numFrames, True), request.anim.fps)
+
+    return (request.sourceKey, resolveProxyFrame(request.anim, numFrames, False))
+
+
+def snapshotProxyPreviewRequest(geomMeshFile, absFilePath: str, frame: float = 0, scene: bpy.types.Scene = None,
+                                perFrame=False, anim: ProxyAnimParams = None) -> ProxyPreviewRequest:
+    """ Take what a preview read needs from the property group. Main thread only.
+
+        perFrame keeps the face count of the loaded preview, where a new file resets it. anim
+        replaces the parameters for 'frame'.
+    """
+    numFaces = geomMeshFile.num_preview_faces
+    if (not perFrame) and hasShadowedAttrChanged(geomMeshFile, 'file'):
+        numFaces = getPropertyDefaultValue(geomMeshFile, 'num_preview_faces')
+
+    # Leave out the objects the Object Hierarchy hides. Only once the rows belong to the file being
+    # loaded: on a new file they have not been read yet, and filtering with the previous file's list
+    # would hide objects by a name collision. applyProxyPreview() is what fills them in, after which
+    # every later reload of this file is filtered.
+    visibility = None
+    hierarchy = getattr(geomMeshFile, 'object_hierarchy', None)
+    if (hierarchy is not None) and (not hierarchy.needsRebuildFor(absFilePath)):
+        names, listType = hierarchy.getVisibilityList()
+        visibility = (tuple(names), listType)
+
+    if anim is None:
+        # No scene in a render thread, which is where an exported proxy is imported back. The fps
+        # only matters to Alembic, so the ProxyReadParams default will do.
+        scene = scene or bpy.context.scene
+        anim = proxyPreviewAnimParams(geomMeshFile, frame, sceneFps(scene) if scene else ProxyAnimParams.fps)
+
+    # Not created here: this runs on every frame change, and the read creates it anyway.
+    return ProxyPreviewRequest(absFilePath, geomMeshFile.previewType, numFaces, int(geomMeshFile.flip_axis),
+                               visibility, anim, path_utils.getV4BTempDir(create=False))
+
+
+def readProxyPreview(request: ProxyPreviewRequest) -> ProxyPreviewResult:
+    """ Read the preview a request describes. Touches no Blender data, so it can run on any thread. """
 
     # The same dump that produces the preview also carries the names of the objects in the file and
     # its shader sets, so the object hierarchy can be filled from it instead of running the tool a
     # second time.
     objectNames = []
     shaders = []
-
-    # Leave out the objects the Object Hierarchy hides. Only once the rows belong to the file being
-    # loaded: on a new file they have not been read yet, and filtering with the previous file's list
-    # would hide objects by a name collision. setObjectNames() below is what fills them in, after
-    # which every later reload of this file is filtered.
-    visibility = None
-    hierarchy = getattr(geomMeshFile, 'object_hierarchy', None)
-    if (hierarchy is not None) and (not hierarchy.needsRebuildFor(absFilePath)):
-        visibility = hierarchy.getVisibilityList()
-
     previewInfo = {}
 
-    meshData, boxVertices, err = _constructPointPreview(geomMeshFile, absFilePath, isProxy=True,
-                                                        outObjectNames=objectNames, outShaders=shaders,
-                                                        visibility=visibility, outInfo=previewInfo) \
-                                    if geomMeshFile.previewType == 'Point' \
-                                    else _constructPreview(geomMeshFile, absFilePath, isProxy=True,
-                                                           resetNumFaces=isNewMesh,
-                                                           outObjectNames=objectNames, outShaders=shaders,
-                                                           visibility=visibility, outInfo=previewInfo)
+    common = dict(isProxy=True, outObjectNames=objectNames, outShaders=shaders, visibility=request.visibility,
+                  outInfo=previewInfo, anim=request.anim, tempDir=request.tempDir)
 
+    if request.previewType == 'Point':
+        meshData, boxVertices, err = _readPointPreview(request.filePath, request.flipAxis, **common)
+    else:
+        meshData, boxVertices, err = _readPreview(request.filePath, request.previewType, request.numFaces,
+                                                  request.flipAxis, **common)
     if err:
-        return err
+        return ProxyPreviewResult(request, err=err)
 
-    if len(meshData['vertices']) == 0 and visibility is None:
+    if len(meshData['vertices']) == 0 and request.visibility is None:
         # An empty preview is expected when the visibility list hides everything in the file. Only
         # an unfiltered one that comes back empty says something is wrong with the file.
-        return f"V-Ray Proxy object has no vertices. Loaded from {absFilePath}"
+        return ProxyPreviewResult(request, err=f"V-Ray Proxy object has no vertices. Loaded from {request.filePath}")
 
     # Done here as well as inside _computeBasisMatrix(), because the geometry's centre is taken
-    # from the same box a few lines below. Skipped for a box the tool has already vouched for -
-    # see _anchorBox().
+    # from the same box. Skipped for a box the tool has already vouched for - see _anchorBox().
     trustBox = previewInfo.get('boxTrusted', False)
     if not trustBox:
         boxVertices = _sanitizeBBox(boxVertices, meshData['vertices'])
 
     # The new preview object's anchor points may not be the same as the old ones.
-    # Bring them to the coordinate system of the original object
-    baseMatrix, pointIndices, newVertices = _computeBasisMatrix(meshData['vertices'], boxVertices,
-                                                                sanitizeBBox=not trustBox)
-    meshData['vertices'] = newVertices
+    # applyProxyPreview() brings them to the coordinate system of the original object.
+    basisMatrix, basisIndices, vertices = _computeBasisMatrix(meshData['vertices'], boxVertices,
+                                                              sanitizeBBox=not trustBox)
+
+    return ProxyPreviewResult(request, meshData={**meshData, 'vertices': vertices}, boxVertices=boxVertices,
+                              basisMatrix=basisMatrix, basisIndices=basisIndices,
+                              objectNames=objectNames, shaders=shaders,
+                              numFrames=previewInfo.get('numFrames', -1))
+
+
+def applyProxyPreview(geomMeshFile, result: ProxyPreviewResult, outMetadata: dict = None, perFrame=False,
+                      appliedTransform: Matrix = None):
+    """ Put a preview read by readProxyPreview() on the proxy's mesh. Main thread only.
+
+        The result is not modified, so a cached one can be applied again. perFrame skips what only a
+        newly loaded preview needs. appliedTransform replaces the one read back from the anchors.
+
+        Returns the applied transform the preview was placed with, None for a new proxy.
+    """
+    mesh = geomMeshFile.id_data
+    request = result.request
+    meshData = result.meshData
+
     geomMeshFileScale = Matrix.Scale(geomMeshFile.scale, 4)
-    meshData['vertices'] = _applyTransformToVertexArray(meshData['vertices'], geomMeshFileScale)
-    geometryCenter = Vector(np.mean(boxVertices, axis=0))
+    vertices = _applyTransformToVertexArray(meshData['vertices'], geomMeshFileScale)
 
     if geomMeshFile.file:
         # The proxy is being reimported because one of its properties has changed (incl. the mesh file).
         # In addition to the scale, we also apply the transform of the previous proxy so that the new
         # object appeared at the same position
-        appliedTransform = _computeAppliedTransform(geomMeshFile, mesh)
+        if appliedTransform is None:
+            appliedTransform = _computeAppliedTransform(geomMeshFile, mesh)
         # Capture the applied transform while the basis is still valid. If the scale is later
         # dragged through 0, the anchors collapse onto a single point and rotation/scale can no
         # longer be derived from the mesh; _computeAppliedTransform reuses this to restore the
         # full rotation + translation when the scale is raised again.
         geomMeshFile['applied_transform_backup'] = mat4x4ToTuple(appliedTransform)
-        meshData['vertices'] = _applyTransformToVertexArray(meshData['vertices'], appliedTransform)
-        parentObjPos = Vector(geomMeshFile['initial_preview_mesh_pos'])
-        for proxyObj in (o for o in bpy.data.objects if o.data is mesh):
-            _positionProxyLights(proxyObj, parentObjPos)
+        vertices = _applyTransformToVertexArray(vertices, appliedTransform)
+
+        # The lights follow the applied transform, which another frame leaves as it is.
+        if not perFrame:
+            parentObjPos = Vector(geomMeshFile['initial_preview_mesh_pos'])
+            for proxyObj in (o for o in bpy.data.objects if o.data is mesh):
+                _positionProxyLights(proxyObj, parentObjPos)
     else:
-        geomMeshFile['initial_preview_mesh_pos'] = geometryCenter
+        appliedTransform = None
+        geomMeshFile['initial_preview_mesh_pos'] = Vector(np.mean(result.boxVertices, axis=0))
 
-    geomMeshFile['basis_matrix'] = mat4x4ToTuple(geomMeshFileScale @ baseMatrix)
-    geomMeshFile['basis_vertex_indices'] = pointIndices
+    geomMeshFile['basis_matrix'] = mat4x4ToTuple(geomMeshFileScale @ result.basisMatrix)
+    geomMeshFile['basis_vertex_indices'] = result.basisIndices
 
-    _replaceObjMesh(mesh, meshData)
+    _replaceObjMesh(mesh, {**meshData, 'vertices': vertices})
 
     # Create empty UV layers named after the proxy's UV channel indices.
     # This allows MayaPlace2D UVWGen to select UVW channels by name.
@@ -758,15 +1012,56 @@ def loadVRayProxyPreviewMesh(geomMeshFile, filePath: str, animFrame = 0, outMeta
     # rows from scratch, so doing it unconditionally would throw away the check state and the
     # per-object material overrides the user has set. Asked with the path being loaded rather than
     # the one on the property, since the import operators load the preview before assigning it.
-    if objectNames and geomMeshFile.object_hierarchy.needsRebuildFor(absFilePath):
-        geomMeshFile.object_hierarchy.setObjectNames(objectNames, shaders, absFilePath)
+    if (not perFrame) and result.objectNames and geomMeshFile.object_hierarchy.needsRebuildFor(request.filePath):
+        geomMeshFile.object_hierarchy.setObjectNames(result.objectNames, result.shaders, request.filePath)
 
-    if geomMeshFile.previewType == 'Preview':
+    if request.previewType == 'Point':
+        if geomMeshFile.num_preview_faces != 0:
+            geomMeshFile['num_preview_faces'] = 0
+    elif (request.previewType == 'Preview') and (not perFrame):
         # The preview-generation procedure uses the requested number of preview faces as a guideline only.
-        # Write back to the UI the number of actual preview faces
+        # Write back to the UI the number of actual preview faces. Not for another frame, whose read
+        # has to ask for the same count as the rest of them.
         geomMeshFile['num_preview_faces'] = len(meshData['faces'])
 
+    if (result.numFrames >= 0) and (geomMeshFile.preview_num_frames != result.numFrames):
+        geomMeshFile['preview_num_frames'] = result.numFrames
+
     updateShadowAttr(geomMeshFile, 'file')
+    return appliedTransform
+
+
+# Called as handler(geomMeshFile, result, appliedTransform) after loadVRayProxyPreviewMesh() puts a
+# preview on a mesh. The animated preview (utils/proxy_anim_preview.py) registers here.
+previewLoadedHandlers = []
+
+
+def loadVRayProxyPreviewMesh(geomMeshFile, filePath: str, animFrame = 0, outMetadata: dict = None):
+    """ Load the preview of a .vrmesh or .abc file, showing the frame V-Ray renders at scene frame
+        animFrame.
+
+        Returns: None on success, error message on error.
+        If outMetadata is provided, it will be populated with shader and UV channel info.
+    """
+    absFilePath = bpy.path.abspath(filePath)
+    if ( fileExt:= PurePath(absFilePath).suffix) not in ('.vrmesh', '.abc'):
+        return f"File format {fileExt} is not supported by V-Ray Proxy"
+
+    result = readProxyPreview(snapshotProxyPreviewRequest(geomMeshFile, absFilePath, animFrame))
+    if result.err:
+        return result.err
+
+    appliedTransform = applyProxyPreview(geomMeshFile, result, outMetadata)
+    if appliedTransform is None:
+        # A new proxy, with no transform of the user's on it yet.
+        appliedTransform = Matrix()
+
+    for handler in previewLoadedHandlers:
+        try:
+            handler(geomMeshFile, result, appliedTransform)
+        except Exception as ex:
+            # The preview is on the mesh already - a listener's failure must not fail the load.
+            debug.printError(f"V-Ray Proxy: preview load handler failed: {ex}")
 
 
 def applyProxyPreviewTransform(geomMeshFile, context):
@@ -838,6 +1133,9 @@ def loadVRayScenePreviewMesh(vrayScene, absFilePath: str):
 
     mesh = vrayScene.id_data
     isNewScene = hasShadowedAttrChanged(vrayScene, 'filepath')
+
+    if vrayScene.previewType == 'Point':
+        vrayScene['num_preview_faces'] = 0
 
     meshData, boxVertices, err = _constructPointPreview(vrayScene, absFilePath, isProxy=False) \
                             if vrayScene.previewType == 'Point' \
@@ -1082,6 +1380,7 @@ def _readObjectFromBinFile(file: BufferedReader):
     uvChannelIndices = None
     uvChannels = None
     objectInfos = None
+    numFrames = None
 
     for itemType, offset, itemCount in chunks:
         match itemType:
@@ -1106,6 +1405,8 @@ def _readObjectFromBinFile(file: BufferedReader):
             case 'o':
                 rawData = file.read(itemCount)
                 objectInfos = _parseObjectInfoBlock(rawData)
+            case 'a':
+                numFrames = int(np.frombuffer(file.read(itemCount * 4), dtype=np.int32)[0])
             case _:
                 raise Exception(f"Unsupported channel type '{itemType}'")
 
@@ -1120,6 +1421,7 @@ def _readObjectFromBinFile(file: BufferedReader):
         'uv_channel_indices': uvChannelIndices,
         'uv_channels'       : uvChannels,
         'object_infos'      : objectInfos,
+        'num_frames'        : numFrames,
     }
 
 

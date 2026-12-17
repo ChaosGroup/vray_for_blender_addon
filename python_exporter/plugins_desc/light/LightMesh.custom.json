@@ -52,6 +52,7 @@
         },
         {
             "attr": "decay_near_end",
+            "default": 2.0,
             "ui": {
                 "spin_step": 0.01
             }

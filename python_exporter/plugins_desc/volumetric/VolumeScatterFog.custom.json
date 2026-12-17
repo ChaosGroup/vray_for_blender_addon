@@ -1,5 +1,5 @@
 {
-    "Desciption": "VolumeScatterFog",
+    "Description": "VolumeScatterFog",
     "ID": "VolumeScatterFog",
     "Name": "V-Ray Volume Scatter Fog",
     "Type": "EFFECT",

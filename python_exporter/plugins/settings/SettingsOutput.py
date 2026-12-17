@@ -13,7 +13,7 @@ from vray_blender import debug
 from vray_blender.lib.defs import ExporterContext, ExporterBase, PluginDesc, AttrListValue
 from vray_blender.lib import export_utils, lib_utils, plugin_utils, path_utils
 from vray_blender.lib.common_settings import CommonSettings
-from vray_blender.lib.camera_utils import ViewParams
+from vray_blender.lib.camera_utils import ViewParams, getCameraSensorFit
 from vray_blender.lib.names import Names
 
 
@@ -38,26 +38,21 @@ class SettingsOutputExporter(ExporterBase):
         if self.isAnimation and not self.fullExport:
             # Output sizes and animation settings must not change during animation,
             # but output paths are re-evaluated per frame to support camera markers,
-            # current time etc.
+            # current time etc. The film offset follows an animated camera shift.
             self._updateOutputPathsForFrame()
+            self._updateFilmOffset(__class__._getFilmOffset(self.viewParams, self.viewport))
             return
 
+        filmOffset = __class__._getFilmOffset(self.viewParams, self.viewport)
+
         if (not self.fullExport) and (self.prevViewParams is not None) \
-                    and self.viewParams.renderSizes.isEqualTo(self.prevViewParams.renderSizes):
+                    and self.viewParams.renderSizes.isEqualTo(self.prevViewParams.renderSizes) \
+                    and filmOffset == __class__._getFilmOffset(self.prevViewParams, self.viewport):
             # Nothing has changed
             return
 
         pluginDesc = PluginDesc(Names.singletonPlugin("SettingsOutput"), "SettingsOutput")
         pluginDesc.vrayPropGroup = self.scene.vray.SettingsOutput
-
-        if self.viewParams.cameraObject:
-            cameraParams = self.viewParams.cameraParams
-            renderSizes = self.viewParams.renderSizes
-
-            pixelShift = renderSizes.rgnHeight if cameraParams.sensorFit == 'VERTICAL' else renderSizes.rgnWidth
-
-            pluginDesc.setAttribute("film_offset_x", cameraParams.shiftx * pixelShift)
-            pluginDesc.setAttribute("film_offset_y", cameraParams.shifty * pixelShift * -1)
 
         # Order is important
         self._fillRenderSizes(pluginDesc)
@@ -71,6 +66,10 @@ class SettingsOutputExporter(ExporterBase):
             if self.preview:
                 pluginDesc.setAttribute('img_noAlpha', True)
 
+        # V-Ray still writes the separate alpha file when img_noAlpha is set.
+        if pluginDesc.vrayPropGroup.img_noAlpha:
+            pluginDesc.setAttribute('img_separateAlpha', False)
+
         settingsSampler = self.scene.vray.SettingsImageSampler
         imgClearMode = 0
         if settingsSampler.render_mask_mode != '0' and (settingsSampler.render_mask_clear or self.isAnimation):
@@ -80,6 +79,7 @@ class SettingsOutputExporter(ExporterBase):
             imgClearMode = 5
         pluginDesc.setAttribute('img_clearMode', imgClearMode)
         result = export_utils.exportPlugin(self, pluginDesc)
+        self._updateFilmOffset(filmOffset)
 
         # Setting render and region sizes is not always possible through the plugin system alone,
         # so call VRayRenderer::setRenderSizes() too.
@@ -94,6 +94,15 @@ class SettingsOutputExporter(ExporterBase):
         vray.setRenderSizes(self.renderer, self.viewParams.renderSizes)
 
         return result
+
+
+    def _updateFilmOffset(self, filmOffset):
+        """ The plugin is not animatable, so film_offset_x/y are left out of its export and set here as
+            animatable values, which keys an animated camera shift on every frame, the first one included. """
+        offsetX, offsetY = filmOffset if filmOffset is not None else (0.0, 0.0)
+        pluginName = Names.singletonPlugin("SettingsOutput")
+        plugin_utils.updateValue(self.renderer, pluginName, "film_offset_x", float(offsetX))
+        plugin_utils.updateValue(self.renderer, pluginName, "film_offset_y", float(offsetY))
 
 
     def _updateOutputPathsForFrame(self):
@@ -161,6 +170,10 @@ class SettingsOutputExporter(ExporterBase):
         if self.interactive or self.preview or (not self.settings.autoSaveRender and not self.bake):
             return
 
+        if self.settings.useBlenderOutput:
+            # Blender saves the image after compositing
+            return
+
         imgFile = ""
         imgDir = ""
         imgFmt = 0
@@ -172,9 +185,14 @@ class SettingsOutputExporter(ExporterBase):
 
         if self.bake:
             bakeItem = self.scene.vray.BatchBake.active_item
+
+            if not bakeItem.img_file:
+                debug.report('WARNING', "Output file name is empty. No image will be saved.")
+                return
+
             imgFmt = int(bakeItem.img_format)
             objName = lib_utils.cleanString(bakeItem.ob.name, stripSigns=False)
-            
+
             imgFile = expander.expandFilename(bakeItem.img_file, imgFmt,
                                               frame=currentFrame, viewLayerName=viewLayerName,
                                               allowRelative=self.exportOnly)
@@ -184,6 +202,10 @@ class SettingsOutputExporter(ExporterBase):
             imgFile = imgFile.replace("$object", objName)
             pluginDesc.setAttribute("img_file_needFrameNumber", False)
         else:
+            if not propGroup.img_file:
+                debug.report('WARNING', "Output file name is empty. No image will be saved.")
+                return
+
             multipleLayers = len(self.scene.view_layers) > 1
 
             imgFmt = int(propGroup.img_format)
@@ -194,20 +216,24 @@ class SettingsOutputExporter(ExporterBase):
             imgDir = expander.expand(propGroup.img_dir, currentFrame, viewLayerName=viewLayerName,
                                      allowRelative=self.exportOnly)
 
-            if self.isAnimation and not path_utils.hasFrameToken(imgFileBase):
+            isAnimationFrame = self.isAnimation or self.settings.blenderDrivesAnimation
+            if isAnimationFrame and not path_utils.hasFrameToken(imgFileBase):
                 pluginDesc.setAttribute("img_file_needFrameNumber", True)
+
+        if not imgDir:
+            debug.report('WARNING', "Output folder is empty. No image will be saved.")
+            return
 
         IMAGE_FORMAT_EXR = 5
         if imgFmt == IMAGE_FORMAT_EXR and not propGroup.relements_separateFiles:
             pluginDesc.setAttribute("img_rawFile", True)
 
         # Try to create the missing folders on the output path
-        if imgDir:
-            try:
-                os.makedirs(bpyPath.abspath(imgDir), exist_ok=True)
-            except Exception as exc:
-                debug.report('WARNING', f"Failed to create output folder ['{imgDir}']: {exc}. No image will be saved.")
-                return
+        try:
+            os.makedirs(bpyPath.abspath(imgDir), exist_ok=True)
+        except Exception as exc:
+            debug.report('WARNING', f"Failed to create output folder ['{imgDir}']: {exc}. No image will be saved.")
+            return
 
         lastChar = imgDir[-1:]
         if lastChar not in ('/', '\\'):
@@ -218,12 +244,12 @@ class SettingsOutputExporter(ExporterBase):
 
 
     def _fillAnimation(self, pluginDesc):
-        # The 'frames' parameter needs to be list of lists in animation mode
-        # When this mode is not active its unused
-        framesList = None
-
-        frameStart = self.scene.frame_start
-        frameEnd = self.scene.frame_end
+        # The 'frames' parameter needs to be list of lists in animation mode.
+        # A single-frame export only has the current frame, like V-Ray for 3ds Max. Exporting the scene
+        # frame range here makes Vantage treat the Live Link scene as an animation and enable Sequence.
+        frameStart = self.scene.frame_current
+        frameEnd = frameStart
+        framesList = __class__._getFramesList([frameStart])
 
         if self.settings and self.isAnimation:
             animation = self.settings.animation
@@ -236,7 +262,7 @@ class SettingsOutputExporter(ExporterBase):
             'anim_start'       : frameStart,
             'anim_end'         : frameEnd,
             'frame_start'      : frameStart,
-            'frame_per_second' : 1,
+            'frames_per_second' : 1,
             'frames'           : framesList
         })
 
@@ -247,6 +273,25 @@ class SettingsOutputExporter(ExporterBase):
             data ( e.g. common_settings ) is not available in this mode
         """
         return self.settings is None
+
+
+    @staticmethod
+    def _getFilmOffset(viewParams: ViewParams, viewport: bool):
+        """ The camera shift as a film offset in pixels, or None if there is no camera. """
+        if not viewParams.cameraObject:
+            return None
+
+        cameraParams = viewParams.cameraParams
+        renderSizes = viewParams.renderSizes
+        if viewport:
+            pixelShift = renderSizes.rgnHeight if cameraParams.sensorFit == 'VERTICAL' else renderSizes.rgnWidth
+        else:
+            # Blender measures the shift against the full image, along the side the sensor fit picks
+            # (the longer one for AUTO). A render region does not change it.
+            fit = getCameraSensorFit(cameraParams.sensorFit, renderSizes.bmpWidth, renderSizes.bmpHeight)
+            pixelShift = renderSizes.bmpHeight if fit == 'VERTICAL' else renderSizes.bmpWidth
+
+        return (cameraParams.shiftx * pixelShift, cameraParams.shifty * pixelShift * -1)
 
 
     @staticmethod

@@ -13,11 +13,15 @@ from vray_blender.exporting.tools import (getInputSocketByName, getFarNodeLink,
 from vray_blender.exporting.update_tracker import UpdateTracker, UpdateFlags, UpdateTarget
 from vray_blender.lib import attribute_types, lib_utils, color_utils
 from vray_blender.lib.attribute_types import AllNodeInputTypes, NodeOutputTypes, getSocketType
-from vray_blender.lib.attribute_utils import getAttrDisplayName, formatAttributeName, stripOutputPrefix
+from vray_blender.lib.attribute_utils import (getAttrDisplayName, formatAttributeName, stripOutputPrefix,
+    getPreservedRefAttrs, ShowHiddenEnumItems)
 from vray_blender.lib.condition_processor import isCondition
 from vray_blender.lib.sys_utils import importFunction
-from vray_blender.nodes.tools import isVrayNode, isVraySocket, getSocketPanel, OBJECT_TREE_TYPES
+from vray_blender.nodes.tools import isVrayNode, isVraySocket, getSocketPanel, OBJECT_TREE_TYPES, getNodeByType
 from vray_blender.lib.blender_utils import isNonGeometryExportedAsGeometry, tagUsersForUpdate
+# Moved to nodes/tools.py and lib/, re-exported for the modules that import them from here
+from vray_blender.nodes.tools import createNode as createNode, getObjectsFromSelector as getObjectsFromSelector
+from vray_blender.lib.plugin_utils import getNonExportablePluginProperties as getNonExportablePluginProperties
 
 
 class PropertyContext:
@@ -121,15 +125,7 @@ def getUpdateCallbackPropertyContext(updateSource, pluginType) -> PropertyContex
     return PropertyContext(propGroup, node)
 
 
-def getNodeByType(ntree, nodeType):
-    if not ntree:
-        return None
-    for n in ntree.nodes:
-        if n.bl_idname == nodeType:
-            return n
-    return None
-
-def areNodesInterconnected(fromNode: bpy.types.Node, toNode: bpy.types.Node, visited=None):
+def areNodesInterconnected(fromNode: bpy.types.Node, toNode: bpy.types.Node):
     """
     Check if two nodes are linked directly or indirectly (through other nodes). The check is
     done for any connection starting at an output socket of fromNode and ending at an input
@@ -137,36 +133,35 @@ def areNodesInterconnected(fromNode: bpy.types.Node, toNode: bpy.types.Node, vis
 
     @param fromNode (bpy.types.Node) - The node from whose output sockets to start the search
     @param toNode (bpy.types.Node) - The end node for the search.
-    @param visited (set of bpy.types.Node) - A set of visited nodes, used to avoid revisiting
     """
     assert fromNode != toNode, "A node cannot be connected to itself."
 
     if (fromNode is None) or (toNode is None):
         return False
 
-    if visited is None:
-        visited = set()
+    # NodeSocket.links is implemented in Python and rescans the whole tree's link list on every
+    # access, so asking it at every step made this walk O(depth * links) per call, and it runs for
+    # every node on every tree update. Read the tree's links once and walk them as plain data.
+    linksByFromNode = {}
+    for link in fromNode.id_data.links:
+        linksByFromNode.setdefault(link.from_node.name, []).append(link)
 
-    visited.add(fromNode)
-
-    for output in fromNode.outputs:
-        # NodeSocket.links is implemented in Python and rescans the whole tree's link list on
-        # every access, so an unlinked socket is not free to ask; is_linked is a plain flag.
-        if not output.is_linked:
-            continue
-
-        for link in output.links:
-            nextNode = link.to_node
-
+    visited = {fromNode.name}
+    pending = [fromNode.name]
+    while pending:
+        for link in linksByFromNode.get(pending.pop(), ()):
             # Skip an inactive link, but keep checking the others.
-            if isVraySocket(link.to_socket) and not link.to_socket.hasActiveFarLink():
+            toSock = link.to_socket
+            if isVraySocket(toSock) and not toSock.hasActiveFarLink(link):
                 continue
 
+            nextNode = link.to_node
             if nextNode == toNode:
                 return True
 
-            if (nextNode not in visited) and areNodesInterconnected(nextNode, toNode, visited):
-                return True
+            if nextNode.name not in visited:
+                visited.add(nextNode.name)
+                pending.append(nextNode.name)
 
     return False
 
@@ -256,33 +251,6 @@ def fixCopiedTexturesLater():
     """ On the next tick, unshare node textures and register the ramp and bitmap nodes again. """
     if not bpy.app.timers.is_registered(_fixCopiedTextures):
         bpy.app.timers.register(_fixCopiedTextures)
-
-
-# Cache for non-exportable plugin parameters
-_NON_EXPORTABLE_PLUGIN_PARAMS = {} # dict[pluginModule, excludededParams[]]
-
-def getNonExportablePluginProperties(pluginModule):
-    """ Return a list of the parameters that should not be exported for a plugin. """
-    global _NON_EXPORTABLE_PLUGIN_PARAMS
-
-    if result := _NON_EXPORTABLE_PLUGIN_PARAMS.get(pluginModule):
-        return result
-
-    suppressedByMeta = {p['color_prop'] for p in pluginModule.Parameters if p['type'] == "COLOR_TEXTURE"}
-    suppressedByMeta.update({p['tex_prop'] for p in pluginModule.Parameters if p['type'] == "COLOR_TEXTURE"})
-
-    derivedParams = [p['attr'] for p in pluginModule.Parameters if not p.get('options', {}).get('derived', True)]
-    templateParams = [p['attr'] for p in pluginModule.Parameters if p['type'] == 'TEMPLATE']
-
-    excludedParams = set(pluginModule.Options.get('excluded_parameters', []))
-    excludedParams.update(derivedParams)
-    excludedParams.update(templateParams)
-    excludedParams.update(suppressedByMeta)
-
-    # Cache the result
-    _NON_EXPORTABLE_PLUGIN_PARAMS[pluginModule] = excludedParams
-
-    return excludedParams
 
 
 def _getPluginInputSockets(pluginModule, nodeType):
@@ -438,6 +406,8 @@ def _addDefaultOutputForPluginCategory(node: bpy.types.Node, pluginModule):
                 addOutput(node, 'VRaySocketMtl', "Material")
         case 'EFFECT':
             addOutput(node, 'VRaySocketEffectOutput', "Effect")
+        case 'VOLUME':
+            addOutput(node, 'VRaySocketVolumeOutput', "Volume")
         case 'RENDERCHANNEL':
             addChannelOutput(node)
 
@@ -448,8 +418,30 @@ def addOutputs(node: bpy.types.Node, pluginModule):
         The default output for the plugin category is always added.
     """
     from vray_blender.nodes.sockets import addOutput
+
+    addCategoryDefault, sockets = _getOutputSocketSpecs(pluginModule)
+    if addCategoryDefault:
+        _addDefaultOutputForPluginCategory(node, pluginModule)
+
+    for socketType, socketName, attrName, description, sockVisible in sockets:
+        sock = addOutput(node, socketType, socketName, attrName, description)
+        if sockVisible is not None:
+            sock.enabled = sockVisible
+            sock.hide = not sockVisible
+
+
+def _getOutputSocketSpecs(pluginModule):
+    """ The output sockets addOutputs() creates for a plugin, as (socketType, socketName, attrName,
+        description, visible) in creation order, and whether the default output of the plugin category
+        is added. They depend on the plugin description only, so they are worked out once per plugin.
+    """
+    if (specs := getattr(pluginModule, 'OutputSocketSpecs', None)) is not None:
+        return specs
+
     from vray_blender.lib.defs import AttrPlugin
 
+    sockets = []
+    addCategoryDefault = False
     pluginOutputParams = [a for a in pluginModule.Parameters if a['type'] in NodeOutputTypes]
 
     # Add default output socket at the top. Add if either:
@@ -463,14 +455,14 @@ def addOutputs(node: bpy.types.Node, pluginModule):
             description = defaultOutput.get('desc', overrideName)
 
             if outputType := defaultOutput.get('type', ''):
-                addOutput(node, getSocketType(outputType), socketName=overrideName, attrName=AttrPlugin.OUTPUT_DEFAULT, description=description)
+                sockets.append((getSocketType(outputType), overrideName, AttrPlugin.OUTPUT_DEFAULT, description, None))
 
             # Some plugins define output properties but still need to show a default output.
             # We just created the default output, remove it from the list of the sockets to be created.
             outputSockets = [s for s in outputSockets if s['name'] != '_default_']
     elif not pluginOutputParams:
         # If any output parameters are defined, we should not add the default output for the plugin type
-        _addDefaultOutputForPluginCategory(node, pluginModule)
+        addCategoryDefault = True
 
     # Order the parameters of the plugin the same way as the ones included in the 'output_sockets' list.
     if outputSockets and getattr(pluginModule, 'Node'):
@@ -504,31 +496,16 @@ def addOutputs(node: bpy.types.Node, pluginModule):
         if not attrOptions.get('visible', True) or (outputSockets and (overrideDesc is None)):
             continue
 
-        sock = addOutput(node, socketType, socketName, attrName, description)
-        sock.enabled = sockVisible
-        sock.hide = not sockVisible
+        sockets.append((socketType, socketName, attrName, description, sockVisible))
+
+    pluginModule.OutputSocketSpecs = specs = (addCategoryDefault, sockets)
+    return specs
 
 
 def addInputsOutputs(node, vrayPlugin):
     """ Add all input and output sockets to the node """
     addInputs(node, vrayPlugin)
     addOutputs(node, vrayPlugin)
-
-
-def createNode(ntree, nodeType, nodeName=None, unique=True):
-    if nodeName is None:
-        nodeName = f"{nodeType}_{lib_utils.getUUID()}"
-
-    if nodeName in ntree.nodes:
-        if not unique:
-            return ntree.nodes[nodeName]
-        else:
-            nodeName = lib_utils.getUUID() + nodeName
-
-    node = ntree.nodes.new(nodeType)
-    node.name  = nodeName
-
-    return node
 
 
 MATERIAL_OPTION_PLUGIN_TYPES = (
@@ -889,7 +866,7 @@ def updateConditionalSockets(node: bpy.types.Node, pluginModule, propGroup, upda
         @param updateVisibility - False to evaluate only the 'active' conditions
     """
     from vray_blender.lib.condition_processor import evaluateCondition, isCondition
-    from vray_blender.exporting.tools import removeSocketLinks, getInputSocketByAttr
+    from vray_blender.exporting.tools import getInputSocketByAttr
 
     for sockDesc in pluginModule.Node.get('input_sockets', []):
         if (sock := getInputSocketByAttr(node, sockDesc['name'])) is None:
@@ -900,8 +877,8 @@ def updateConditionalSockets(node: bpy.types.Node, pluginModule, propGroup, upda
             hide, enabled = computeSocketVisibility(sock, sockDesc, node, pluginModule, propGroup)
 
             if (sock.hide != hide) or (sock.enabled != enabled):
-                if not enabled:
-                    removeSocketLinks(sock)
+                # A link to a disabled socket is kept, as Blender does: it is hidden and
+                # not exported, and comes back when the socket is enabled again.
                 sock.hide = hide
                 sock.enabled = enabled
 
@@ -1015,33 +992,6 @@ def tagRedrawShadingEditors():
 
 
 
-def getObjectsFromSelector(node: bpy.types.Node, context: bpy.types.Context):
-    """ Get the list of objects from a selector node.
-
-        @param node - a selector node
-        @return - a list of all objects selected by the selector node
-    """
-
-    sceneObjects = bpy.context.scene.objects
-
-    match node.bl_idname:
-        case "VRayNodeSelectObjectGeometry":
-            if hasattr(node, "objectName") and node.objectName in sceneObjects:
-                ob = sceneObjects[node.objectName]
-                if ob.type == 'MESH':
-                    return [ob]
-
-        case "VRayNodeSelectObject":
-            selected = node.getSelected(context)
-            return [selected] if selected else []
-
-        case "VRayNodeMultiSelect":
-            return node.getSelected(context)
-
-    # We don't care if a non-selector node is plugged into the socket or nothing is returned
-    # by the selector. In both cases, no error is show and an empty list is returned.
-    return []
-
 def treeHasNodes(ntree):
     return ntree and ntree.nodes
 
@@ -1087,23 +1037,59 @@ def getLightOutputNode(lightNtree: bpy.types.NodeTree):
 
 _AutoConnectEnabled = True
 
+# The node trees that have changed in the current DisableAutoConnect block, see isFirstBulkUpdate().
+_bulkUpdatedTrees: set | None = None
+
+_LinkHandlingSkipped = False
+
 class DisableAutoConnect:
-    """ Context manager to temporarily disable automatic node connections. """
+    """ Context manager to temporarily disable automatic node connections.
+
+        @param skipLinkHandling - also skip the validation of new links and their insert-link handlers,
+            see isLinkHandlingSkipped().
+    """
+    def __init__(self, skipLinkHandling=False):
+        self._skipLinkHandling = skipLinkHandling
+
     def __enter__(self):
-        global _AutoConnectEnabled
+        global _AutoConnectEnabled, _bulkUpdatedTrees, _LinkHandlingSkipped
         from vray_blender.exporting.update_tracker import UpdateTracker
         self.original_state = _AutoConnectEnabled
         _AutoConnectEnabled = False
+        self._originalLinkHandlingSkipped = _LinkHandlingSkipped
+        _LinkHandlingSkipped = _LinkHandlingSkipped or self._skipLinkHandling
         # A bulk build re-tags the same material from every node-tree update it triggers;
         # collect those tags and apply them once per material at the end.
         self._deferTags = UpdateTracker.deferMtlTopology()
         self._deferTags.__enter__()
+        self._ownsTreeSet = _bulkUpdatedTrees is None
+        if self._ownsTreeSet:
+            _bulkUpdatedTrees = set()
         return self
 
     def __exit__(self, type, value, traceback):
-        global _AutoConnectEnabled
+        global _AutoConnectEnabled, _bulkUpdatedTrees, _LinkHandlingSkipped
         _AutoConnectEnabled = self.original_state
+        _LinkHandlingSkipped = self._originalLinkHandlingSkipped
+        if self._ownsTreeSet:
+            _bulkUpdatedTrees = None
         self._deferTags.__exit__(type, value, traceback)
+
+
+def isFirstBulkUpdate(ntree: bpy.types.NodeTree) -> bool:
+    """ True the first time 'ntree' changes inside the current DisableAutoConnect block. """
+    key = (ntree.as_pointer(), ntree.name)
+    if key in _bulkUpdatedTrees:
+        return False
+    _bulkUpdatedTrees.add(key)
+    return True
+
+
+def isLinkHandlingSkipped():
+    """ True while a node tree is built from trusted data (a material conversion), whose links need neither
+        validation nor insert-link handlers. Checking every incoming link of every node after each change
+        dominated the conversion of a large scene. """
+    return _LinkHandlingSkipped
 
 
 def isAutoConnectEnabled():
@@ -1188,7 +1174,7 @@ def getVRayPropGroupNames(node: bpy.types.Node):
     return (plugin,) if plugin != 'NONE' else ()
 
 
-def copyVRayPropGroup(srcNode: bpy.types.Node, targetNode: bpy.types.Node, propType: str):
+def copyVRayPropGroup(srcNode: bpy.types.Node, targetNode: bpy.types.Node, propType: str, skipAttrs=()):
     """ Copy a single V-Ray PropertyGroup and its associated meta sockets
         from srcNode to targetNode.
 
@@ -1197,6 +1183,8 @@ def copyVRayPropGroup(srcNode: bpy.types.Node, targetNode: bpy.types.Node, propT
         - TEMPLATE-typed attributes are copied via their own `.copy()`.
         - Meta sockets (those whose `vray_attr` is not backed by a property
           in this group) are copied via each socket's `.copy()`.
+
+        @param skipAttrs - property names to leave untouched on targetNode
     """
     # Import locally — vray_blender.plugins has a heavy import graph and
     # utils.py is imported very early during addon load.
@@ -1222,7 +1210,7 @@ def copyVRayPropGroup(srcNode: bpy.types.Node, targetNode: bpy.types.Node, propT
     mainKeys = [k for k in targetKeys if not k.endswith('_shadow_')]
 
     for propName in shadowKeys + mainKeys:
-        if propName not in sourcePropNames:
+        if (propName not in sourcePropNames) or (propName in skipAttrs):
             continue
         # parent_node_id was set by vrayNodeInit to point the propgroup at
         # the new (destination) node's unique_id. Copying it would replace
@@ -1239,7 +1227,8 @@ def copyVRayPropGroup(srcNode: bpy.types.Node, targetNode: bpy.types.Node, propT
                 if dstProp is not None and hasattr(srcProp, 'copy'):
                     srcProp.copy(dstProp)
             else:
-                setattr(targetProps, propName, srcProp)
+                with ShowHiddenEnumItems():
+                    setattr(targetProps, propName, srcProp)
         except (TypeError, AttributeError, ValueError) as ex:
             debug.printDebug(f"copyVRayPropGroup: failed to copy '{propType}.{propName}': {ex}")
 
@@ -1248,7 +1237,9 @@ def copyVRayPropGroup(srcNode: bpy.types.Node, targetNode: bpy.types.Node, propT
     for srcSocket in srcNode.inputs:
         if not hasattr(srcSocket, 'vray_attr'):
             continue
-        if srcSocket.vray_attr in sourcePropNames:
+        # This loop also visits the sockets of the node's other property groups, so it honours
+        # skipAttrs too.
+        if (srcSocket.vray_attr in sourcePropNames) or (srcSocket.vray_attr in skipAttrs):
             continue
         if fnCopy := getattr(srcSocket, 'copy', None):
             targetSocket = next(
@@ -1263,9 +1254,11 @@ def copyVRayPropGroup(srcNode: bpy.types.Node, targetNode: bpy.types.Node, propT
                     debug.printDebug(f"copyVRayPropGroup: failed to copy meta socket '{srcSocket.name}': {ex}")
 
 
-def copyVRayNodeState(srcNode: bpy.types.Node, targetNode: bpy.types.Node):
+def copyVRayNodeState(srcNode: bpy.types.Node, targetNode: bpy.types.Node, keepRefs: bool = False):
     """ Copy all V-Ray PropertyGroup values and meta sockets from srcNode
         to targetNode, handling multi-propgroup meta nodes.
+
+        @param keepRefs - leave targetNode's file paths and referenced objects (getPreservedRefAttrs)
     """
     # VRayNodeUVWMapping's active PropertyGroup is gated on mapping_node_type,
     # so set that first.
@@ -1275,5 +1268,8 @@ def copyVRayNodeState(srcNode: bpy.types.Node, targetNode: bpy.types.Node):
         except (TypeError, AttributeError):
             pass
 
-    for propType in getVRayPropGroupNames(srcNode):
-        copyVRayPropGroup(srcNode, targetNode, propType)
+    propTypes = getVRayPropGroupNames(srcNode)
+    # One set for all groups: each group's pass also copies the sockets of the other groups
+    skipAttrs = set().union(*(getPreservedRefAttrs(p) for p in propTypes)) if keepRefs else ()
+    for propType in propTypes:
+        copyVRayPropGroup(srcNode, targetNode, propType, skipAttrs)

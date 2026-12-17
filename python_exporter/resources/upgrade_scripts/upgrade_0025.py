@@ -2,7 +2,6 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-import bpy
 from vray_blender.lib.mixin import VRayNodeBase
 from vray_blender.nodes.utils import getPropGroupOfNode
 from vray_blender.utils.upgrade_scene import UpgradeContext, upgradeScene, sceneNeedsUpgrade

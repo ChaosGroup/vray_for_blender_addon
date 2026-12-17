@@ -22,7 +22,8 @@
       models        [{bboxMin, bboxMax, preservedLinear, frequency, clusterGroupId}]
       densityMap    {resourceId, filePath} or {resourceId, width, height, pixels} or None
       lookAtTarget  16 floats (world matrix of the look-at object) or None
-      falloffCurves {geomScatterAttr: [(x, y, 0.0), ...]}, only the enabled ones
+      falloffCurves {geomScatterAttr: [(x, y, 0.0), ...], geomScatterAttr_interp: int}, only the
+                    enabled ones
       camera        {tm, fovRad, focalDistance, aspect, imgWidth, imgHeight, isOrtho, orthoWidth,
                      clipStart, clipEnd} or None - the camera clipping frustum, from whichever
                      camera params.clippingCameraObject resolves for the current mode
@@ -164,10 +165,11 @@ def _collectColorMaps(cs) -> dict:
 
 
 def _collectFalloffCurves(cs) -> dict:
-    """ {geomScatterAttr: denseSamples} for the falloff curves that are switched on. Uses the same
-        serialized-curve decoder the render exporter uses, so both send identical samples.
+    """ {geomScatterAttr: denseSamples, geomScatterAttr_interp: interp} for the falloff curves that
+        are switched on. Uses the same serialized-curve decoder the render exporter uses, so both
+        send identical samples.
     """
-    from chaos_scatter.curves import parseFalloffData
+    from chaos_scatter.curves import parseFalloffData, parseFalloffInterp
 
     out = {}
     for attr, data in (('surface_altitude_limit_falloff_curve',
@@ -175,6 +177,7 @@ def _collectFalloffCurves(cs) -> dict:
                        ('look_at_falloff_curve', cs.look_at.look_at_falloff_data)):
         if (points := parseFalloffData(data)) is not None:
             out[attr] = points
+            out[attr + '_interp'] = parseFalloffInterp(data)
     return out
 
 
@@ -228,8 +231,8 @@ def computeFingerprint(obj: bpy.types.Object, depsgraph: bpy.types.Depsgraph) ->
     def addObj(o):
         if o is None:
             return
-        for obj in resolve.hierarchyObjects(o, childMap):
-            hashOne(obj)
+        for dep in resolve.hierarchyObjects(o, childMap):
+            hashOne(dep)
 
     for item in cs.targets:
         addObj(item.object)

@@ -1,0 +1,28 @@
+from ..lib.camera_utils import RenderSizes
+from ..exporting.obj_export import GaussianSplatData, MeshData, PointCloudData
+from ..exporting.hair_export import HairData
+from ..exporting.instancer_export import InstancerData
+from ..exporting.smoke_export import SmokeData
+
+# True or False depending on WITH_PROFILING.
+withProfiling: bool
+
+# Bound only when built with WITH_OSL.
+class OSLParam:
+    @classmethod
+    def __init__(cls, *args, **kwargs) -> None: ...
+    @classmethod
+    def __reduce__(cls): ...
+    @property
+    def isOutputSocket(self): ...
+    @property
+    def name(self): ...
+    @property
+    def socketDefaultValue(self): ...
+    @property
+    def socketType(self): ...
+
+# Bound only when built with WITH_PROFILING.
+def getReceivedImagesCount(renderer: int) -> int: ...
+
+def isCommunityEdition() -> bool: ... # Monkey patched at runtime

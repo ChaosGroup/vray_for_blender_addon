@@ -67,6 +67,16 @@ def _unitPower(propGroup, pluginType, light, lightObj):
                 m3 = lightObj.matrix_world.to_3x3()
                 r *= (m3.col[0].length + m3.col[1].length + m3.col[2].length) / 3.0
             return 4.0 * math.pi ** 2 * r ** 2 if r > 1e-6 else 4.0 * math.pi ** 2
+        case 'LightCylinder':
+            length, radius = propGroup.length, propGroup.radius
+            # The core takes the length from the X scale and the radius from the average of the Y and Z scales.
+            if lightObj is not None:
+                m3 = lightObj.matrix_world.to_3x3()
+                length *= m3.col[0].length
+                radius *= (m3.col[1].length + m3.col[2].length) / 2.0
+            # Surface area (2*pi*radius*length), integrated over a hemisphere (factor pi).
+            area = 2.0 * math.pi * radius * length
+            return area * math.pi if area > 1e-12 else 4.0 * math.pi ** 2
         case 'LightSpot':
             # Solid angle of the spot cone (mirrors SpotLight::getUnitPower). Angles are radians.
             cone, pen = propGroup.coneAngle, propGroup.penumbraAngle

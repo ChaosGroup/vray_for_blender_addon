@@ -1,0 +1,13 @@
+{
+    "ID": "TexVolumeFloatSampler",
+    "Name": "V-Ray Volume Float Sampler",
+    "Subtype": "VOLUME",
+    "Category": "FLOAT_TEXTURE",
+    "Parameters": [
+        {
+            "attr": "channel",
+            "desc": "Name of the volume grid to sample. Works only on inputs of a V-Ray Volume Shader",
+            "search": "exporting.volume_export.searchGridNames"
+        }
+    ]
+}

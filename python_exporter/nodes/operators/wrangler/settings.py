@@ -14,11 +14,9 @@ import bpy
 
 from vray_blender.lib.mixin import VRayOperatorBase
 from vray_blender.lib.attribute_types import StructuralSocketProps
-from vray_blender.lib.attribute_utils import (copyPropGroupValues, getBlenderDefault,
-                                              getPreservedRefAttrs, resetPropGroupToDefaults)
+from vray_blender.lib.attribute_utils import getBlenderDefault, getPreservedRefAttrs, resetPropGroupToDefaults
 from vray_blender.plugins import getPluginModule
-from vray_blender.nodes.utils import (getPluginTypeOfNode, getPropGroupOfNode, getVRayPropGroupNames,
-                                      isVrayNode)
+from vray_blender.nodes.utils import copyVRayNodeState, getPluginTypeOfNode, getVRayPropGroupNames, isVrayNode
 from vray_blender.nodes.operators.wrangler.poll import isVrayEditor, hasEditTree
 
 
@@ -138,25 +136,31 @@ class VRAY_OT_WR_copy_settings(VRayOperatorBase):
         ntree = context.space_data.edit_tree
         active = ntree.nodes.active
         plugin = getPluginTypeOfNode(active) if active and isVrayNode(active) else None
-        srcPropGroup = getPropGroupOfNode(active) if plugin else None
-        if not (plugin and srcPropGroup):
+        if not plugin:
             self.report({'WARNING'}, "Active node is not a V-Ray node.")
             return {'CANCELLED'}
 
-        pluginModule = getPluginModule(plugin)
-        if pluginModule is None:
-            self.report({'WARNING'}, f"No plugin module for '{plugin}'.")
-            return {'CANCELLED'}
+        # Socket values take precedence over the property groups, and copyVRayNodeState skips
+        # the sockets backed by a property, so they are copied separately, as resetNode does.
+        srcSockByPlugin = _socketsByPlugin(active)
 
         count = 0
         for node in ntree.nodes:
-            if node is active or not node.select or not isVrayNode(node):
+            # RNA proxies are never identical, so compare with ==, not 'is'
+            if node == active or not node.select or not isVrayNode(node):
                 continue
             if getPluginTypeOfNode(node) != plugin:
                 continue
-            if destPropGroup := getPropGroupOfNode(node):
-                copyPropGroupValues(srcPropGroup, destPropGroup, pluginModule)
-                count += 1
+            copyVRayNodeState(active, node, keepRefs=True)
+
+            destSockByPlugin = _socketsByPlugin(node)
+            for pluginType, srcSockByAttr in srcSockByPlugin.items():
+                destSockByAttr = destSockByPlugin.get(pluginType, {})
+                skipAttrs = getPreservedRefAttrs(pluginType)
+                for attrName, srcSock in srcSockByAttr.items():
+                    if (attrName not in skipAttrs) and (destSock := destSockByAttr.get(attrName)):
+                        srcSock.copy(destSock)
+            count += 1
 
         if count == 0:
             self.report({'INFO'}, "No matching selected nodes to copy to.")

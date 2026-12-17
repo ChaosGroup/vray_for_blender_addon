@@ -149,6 +149,10 @@ class VRaySocketColorRampTexture(VRaySocketAColor):
         default = AColor((1.0, 1.0, 1.0, 1.0))
     )
 
+    # Position of this socket's ramp point at the last sync, -1 before the first one. Keeps a texture on its
+    # point when points are added, deleted or dragged.
+    point_position: bpy.props.FloatProperty(default=-1.0, options={'HIDDEN'})
+
     def draw_impl(self, context, layout, node, text):
         """Executed by the draw() function."""
         split = layout.split(factor=0.6)
@@ -370,6 +374,8 @@ def registerColorRamps():
         for node in ntree.nodes:
             if node.bl_idname == VRayNodeColorRamp.bl_idname and node.texture:
                 color_ramp.registerColorRamp(node, 'texture', node.texture)
+                # Scenes saved before point_position existed get it here.
+                _manageRampSockets(node, node.texture.color_ramp)
 
 
 def syncColorRamps():
@@ -392,6 +398,17 @@ def _manageRampSockets(node: bpy.types.Node, ramp):
     elemCount = len(ramp.elements)
     socketCount = len(node.inputs)
 
+    ntree = node.id_data
+    oldIndices = _findOldPointIndices(node, ramp)
+    oldSockets = []
+    if oldIndices is not None:
+        # Points changed places. Unlink every socket now and link each texture back to its point's new socket
+        # below. A deleted point's texture stays unlinked.
+        for sock in node.inputs:
+            oldSockets.append(([(link.from_socket, link.is_muted) for link in sock.links], sock.multiplier))
+            for link in list(sock.links):
+                ntree.links.remove(link)
+
     if socketCount < elemCount:
         # Create sockets for any added ramp elements.
         for i in range(socketCount, elemCount):
@@ -401,12 +418,47 @@ def _manageRampSockets(node: bpy.types.Node, ramp):
         sockNames = [_texIndexToSockName(i) for i in range(elemCount, socketCount)]
         removeInputs(node, sockNames, removeLinked=True)
 
-    # Sync the colors between the ramp stops and the node sockets.
+    if oldIndices is not None:
+        for sock, oldIndex in zip(node.inputs, oldIndices):
+            if oldIndex is None:
+                sock.property_unset('multiplier')
+                continue
+            fromSockets, sock.multiplier = oldSockets[oldIndex]
+            for fromSock, isMuted in fromSockets:
+                ntree.links.new(fromSock, sock).is_muted = isMuted
+
+    # Copy each ramp point's color and position to its socket.
     for i in range(elemCount):
         sock = node.inputs[_texIndexToSockName(i)]
 
         if sock.value[:] != ramp.elements[i].color[:]:
             sock.value = ramp.elements[i].color[:]
+        if sock.point_position != ramp.elements[i].position:
+            sock.point_position = ramp.elements[i].position
+
+
+def _findOldPointIndices(node: bpy.types.Node, ramp):
+    """ Return, for each ramp point, the index of its socket at the last sync, or None for a new point.
+        Return None when no point changed its index, or when the sockets have no positions yet.
+    """
+    oldPositions = [sock.point_position for sock in node.inputs]
+    if any(pos < 0.0 for pos in oldPositions):
+        return None
+
+    unused = list(range(len(oldPositions)))
+    oldIndices = []
+    for elem in ramp.elements:
+        oldIndex = next((i for i in unused if oldPositions[i] == elem.position), None)
+        if oldIndex is not None:
+            unused.remove(oldIndex)
+        oldIndices.append(oldIndex)
+
+    # A dragged point has a new position, so no socket has it. Give it the one socket left over.
+    newPoints = [i for i, oldIndex in enumerate(oldIndices) if oldIndex is None]
+    if len(newPoints) == 1 and len(unused) == 1:
+        oldIndices[newPoints[0]] = unused[0]
+
+    return None if oldIndices == list(range(len(oldPositions))) else oldIndices
 
 
 def onUpdateColorRampSocket(socket, texture):

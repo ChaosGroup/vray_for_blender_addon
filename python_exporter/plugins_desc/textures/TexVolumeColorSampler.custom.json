@@ -1,0 +1,12 @@
+{
+    "ID": "TexVolumeColorSampler",
+    "Name": "V-Ray Volume Color Sampler",
+    "Subtype": "VOLUME",
+    "Parameters": [
+        {
+            "attr": "channel",
+            "desc": "Name of the volume grid to sample. Works only on inputs of a V-Ray Volume Shader",
+            "search": "exporting.volume_export.searchGridNames"
+        }
+    ]
+}

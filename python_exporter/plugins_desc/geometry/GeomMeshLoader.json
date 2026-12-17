@@ -1,6 +1,6 @@
 
 {
-    "Desciption" : "GeomMeshLoader",
+    "Description" : "GeomMeshLoader",
     "ID" : "GeomMeshLoader",
     "Name" : "Geom Mesh Loader",
     "Parameters" : 

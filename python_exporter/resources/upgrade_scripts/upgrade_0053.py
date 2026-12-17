@@ -15,12 +15,19 @@
 # must keep the new default.
 
 import bpy
-from vray_blender.utils.upgrade_scene import scopedForUpgrade
+from vray_blender.utils.upgrade_scene import savedWithVRay, scopedForUpgrade
+
+
+def _scenesToUpgrade():
+    for scene in scopedForUpgrade(bpy.data.scenes):
+        if not scene.vray.SettingsOptions.is_property_set('mtl_stochasticBump') and savedWithVRay(scene):
+            yield scene
+
 
 def run():
-    for scene in scopedForUpgrade(bpy.data.scenes):
+    for scene in _scenesToUpgrade():
         scene.vray.SettingsOptions.mtl_stochasticBump = False
 
 
 def check():
-    return any(s.vray.SettingsOptions.mtl_stochasticBump for s in scopedForUpgrade(bpy.data.scenes))
+    return any(True for _ in _scenesToUpgrade())

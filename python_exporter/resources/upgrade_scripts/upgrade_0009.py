@@ -17,12 +17,12 @@ def _postCopyBDRFLayeredNode(ctx: UpgradeContext, links: list[NodeLink], newNode
             toSockName = 'Base Material'
         elif l.toSockName.startswith('BRDF'):
             index = int(l.toSockName.replace('BRDF ', ''))
-            if index != 1:
-                toSockName =f"Coat Material {index - 1}"
+            toSockName =f"Coat Material {index - 1}"
         elif l.toSockName.startswith('Weight'):
             index = int(l.toSockName.replace('Weight ', ''))
-            if index != 1:
-                toSockName =f"Blend Amount {index - 1}"
+            if index == 1:
+                continue
+            toSockName =f"Blend Amount {index - 1}"
         else:
             continue
 

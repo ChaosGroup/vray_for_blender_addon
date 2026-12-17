@@ -1,6 +1,6 @@
 
 {
-    "Desciption" : "RenderChannelCoatReflection",
+    "Description" : "RenderChannelCoatReflection",
     "ID" : "RenderChannelCoatReflection",
     "Name" : "Render Channel Coat Reflection",
     "Parameters" : 

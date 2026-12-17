@@ -30,6 +30,7 @@ _PLUGIN_TYPE = 'TexMulti'
 _TEX_SOCKET_PREFIX = 'Texture '
 
 _MODE_COLOR_ID = '30'
+_MODE_RANDOM = '12'
 
 
 class VRaySocketTexMulti(VRaySocketColorMult):
@@ -41,6 +42,16 @@ class VRaySocketTexMulti(VRaySocketColorMult):
         description = "For modes that use IDs, specifies the ID that corresponds to each texture",
         min = 0,
         update = selectedObjectTagUpdate
+    )
+
+    random_weight: bpy.props.IntProperty(
+        name        = "Probability",
+        description = "In random mode, the weight of the texture. Its chance of being picked is its weight divided by the sum of all weights",
+        subtype     = 'PERCENTAGE',
+        default     = 100,
+        min         = 0,
+        soft_max    = 100,
+        update      = selectedObjectTagUpdate
     )
 
     use: bpy.props.BoolProperty(
@@ -67,7 +78,7 @@ class VRaySocketTexMulti(VRaySocketColorMult):
 
         col2 = row.column()
         col2.enabled = self.use
-        col2.prop(self, 'id', text='')
+        col2.prop(self, 'random_weight' if node.TexMulti.mode == _MODE_RANDOM else 'id', text='')
         row.separator(factor=1)
         col3 = row.column()
         col3.prop(self, 'use', text='')
@@ -77,14 +88,15 @@ class VRaySocketTexMulti(VRaySocketColorMult):
     def draw_color_simple(cls):
         return RGBA_SOCKET_COLOR
 
-    def hasActiveFarLink(self):
-        return self.use and super().hasActiveFarLink()
+    def hasActiveFarLink(self, nearLink=None):
+        return self.use and super().hasActiveFarLink(nearLink)
 
-    def getFarLink(self):
-        return super().getFarLink() if self.use else None
+    def getFarLink(self, nearLink=None):
+        return super().getFarLink(nearLink) if self.use else None
 
     def copy(self, dest):
         dest.id = self.id
+        dest.random_weight = self.random_weight
         dest.use = self.use
         super().copy(dest)
 
@@ -361,18 +373,16 @@ def widgetDrawTexMap(context, layout, propGroup, widgetAttr):
     panel = layout
 
     for i, s in enumerate(_getTexSockets(node)):
-        panel.label(text=_getTexSockName(i + 1))
-        row = panel.row()
-        row.prop(s, 'value', text="Color")
+        row = panel.row(align=True, heading=_getTexSockName(i + 1))
+        row.use_property_decorate = False
+        row.prop(s, 'use', text='')
+        sub = row.row(align=True)
+        sub.enabled = s.use
+        sub.prop(s, 'value', text='')
         if s.hasActiveFarLink():
-            row.prop(s, 'multiplier', text='')
-
-        row = panel.row()
-        row.prop(s, 'id', text="ID")
-        row.prop(s, 'use', text="Use")
-        panel.separator()
-        VRAY_OT_simple_button.create(row, 'Remove', 'Remove the selected texture from the list', node, 'onRemoveTexture', selectorID=str(i+1))
-        panel.separator(type='LINE')
+            sub.prop(s, 'multiplier', text='')
+        sub.prop(s, 'random_weight' if node.TexMulti.mode == _MODE_RANDOM else 'id', text='')
+        VRAY_OT_simple_button.create(row, '', 'Remove the texture from the list', node, 'onRemoveTexture', selectorID=str(i+1), icon='X')
 
 
 def exportTreeNode(nodeCtx: NodeContext):
@@ -383,6 +393,7 @@ def exportTreeNode(nodeCtx: NodeContext):
 
     textures = []
     textureIDs = []
+    randomWeights = []
 
     for sock in _getTexSockets(node):
         if not sock.use:
@@ -390,13 +401,16 @@ def exportTreeNode(nodeCtx: NodeContext):
 
         textures.append(_exportTexSocket(nodeCtx, sock))
         textureIDs.append(sock.id)
+        randomWeights.append(float(sock.random_weight))
 
     if textures:
         pluginDesc.setAttribute('textures_list', textures)
         pluginDesc.setAttribute('ids_list', textureIDs)
+        pluginDesc.setAttribute('random_weights', randomWeights)
     else:
         pluginDesc.resetAttribute('textures_list')
         pluginDesc.resetAttribute('ids_list')
+        pluginDesc.resetAttribute('random_weights')
 
     pluginDesc.setAttribute('random_mode', _getRandomMode(node))
 

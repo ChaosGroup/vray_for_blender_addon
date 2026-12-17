@@ -17,7 +17,7 @@ from vray_blender.lib.blender_utils import setFloatFrame, selectObject, getVRayP
 from vray_blender.lib.defs import ExporterContext
 from vray_blender.lib.draw_utils import rollout
 from vray_blender.lib.mixin import VRayOperatorBase
-from vray_blender.ui.classes import pollEngine
+from vray_blender.lib.engine_utils import pollEngine
 from vray_blender.operators import VRAY_OT_message_box_base
 from vray_blender.nodes.operators.import_file import importProxyFromMeshFile
 from vray_blender.ui.community_edition import (
@@ -39,11 +39,11 @@ class VRAY_OT_object_rotate_to_flip(VRayOperatorBase):
 
     def execute(self, context):
         bpy.ops.transform.rotate(value=1.5708,
-            axis=(1, 0, 0),
+            orient_axis='X',
+            orient_type='GLOBAL',
             constraint_axis=(True, False, False),
-            constraint_orientation='GLOBAL',
             mirror=False,
-            proportional='DISABLED'
+            use_proportional_edit=False
         )
 
         return {'FINISHED'}
@@ -80,7 +80,7 @@ class VRAY_OT_proxy_load_preview(VRayOperatorBase):
         if not os.path.exists(proxyFilepath):
             return {'CANCELLED'}
 
-        err = vray_proxy.loadVRayProxyPreviewMesh(geomMeshFile, geomMeshFile.file, context.scene.frame_current - 1)
+        err = vray_proxy.loadVRayProxyPreviewMesh(geomMeshFile, geomMeshFile.file, context.scene.frame_current)
 
         if err is not None:
             self.report({'ERROR'}, err)
@@ -673,6 +673,7 @@ def runProxyFileExport(scene: bpy.types.Scene, exporterCtx: ExporterContext, eng
             exporterCtx.syncActiveInstancers()
             geomExporter = obj_export.run(exporterCtx)
             instancer_export.run(exporterCtx, geomExporter, lightExporter=None)
+            exporterCtx.commitAnimatedValues()
             exporterCtx.fullExport = False
 
         pluginExportSuccessful = True
@@ -731,6 +732,8 @@ def runProxyFileExport(scene: bpy.types.Scene, exporterCtx: ExporterContext, eng
 
         if success:
             engine.report({'INFO'}, f"Exported proxy: {preferences.export_proxy_file_path}")
+
+    return success
 
 # Reported when the export scope holds no object that can go into a .vrmesh file.
 _NO_PROXY_OBJECTS_MSG = "No V-Ray proxy-convertible objects found for export."

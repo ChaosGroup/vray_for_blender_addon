@@ -8,7 +8,7 @@ import bpy, math, os, queue
 
 from mathutils import Quaternion, Vector
 
-from vray_blender import debug
+from vray_blender import debug, features
 from vray_blender.utils import cosmos_asset_set, cosmos_scatter_preset, cosmos_drop_batch, cosmos_notify
 from vray_blender.utils import cosmos_variants
 from vray_blender.exporting.tools import isObjectVrayProxy, isObjectVRayDecal
@@ -16,8 +16,12 @@ from vray_blender.lib.lib_utils import getCosmosAssetName, getLightPropGroup
 from vray_blender.lib.blender_utils import selectObject
 from vray_blender.lib.image_utils import untrackImage
 from vray_blender.lib.mixin import VRayOperatorBase
-from vray_blender.nodes.operators.import_file import  importDecal, importHDRI, importMaterials, importParallaxInterior, importCosmosCompositeAsset
+from vray_blender.nodes.operators.import_file import  importDecal, importHDRI, importMaterials, importParallaxInterior, importCosmosCompositeAsset, \
+                                                      importCosmosEnmesh
 from vray_blender.nodes.utils import getNodeByType, treeHasNodes, DisableAutoConnect
+from vray_blender.plugins.geometry.GeomEnmesh import filterEnmeshSourceObject
+from vray_blender.vray_tools.import_common import getPluginByType
+from vray_blender.vray_tools.vrmat_parser import parseVrmat
 
 from vray_blender.bin import VRayBlenderLib as vray
 
@@ -157,6 +161,14 @@ class CosmosHandler:
 
         unresolvedPackageIds, unresolvedRevisionIds, unresolvedPaths = [], [], []
 
+        def setImagePath(image, path):
+            image.filepath = path
+            untrackImage(image)
+
+        def setProxyFile(proxyObj, proxy, path):
+            selectObject(proxyObj)
+            proxy.file = path
+
         def checkNodeTreeAssets(dataObject, ntree: bpy.types.NodeTree):
             # Register unresolved callbacks for the nodes in a  node tree. The object passed in
             # should have valid cosmos_package_id and cosmos_revision_id properties.
@@ -166,7 +178,7 @@ class CosmosHandler:
                         unresolvedPackageIds.append(dataObject.vray.cosmos_package_id)
                         unresolvedRevisionIds.append(dataObject.vray.cosmos_revision_id)
                         unresolvedPaths.append(unresolvedPath)
-                        self.unresolvedCallbacks.append(lambda x, img=image: (setattr(img, 'filepath', x), untrackImage(img)))
+                        self.unresolvedCallbacks.append(lambda x, img=image: setImagePath(img, x))
                 elif (brdfScanned := getattr(node, 'BRDFScanned', None)):
                     if unresolvedPath := self._getPathIfAssetMissing(brdfScanned.file):
                         unresolvedPackageIds.append(dataObject.vray.cosmos_package_id)
@@ -192,7 +204,7 @@ class CosmosHandler:
                     unresolvedPackageIds.append(mesh.vray.cosmos_package_id)
                     unresolvedRevisionIds.append(mesh.vray.cosmos_revision_id)
                     unresolvedPaths.append(unresolvedPath)
-                    self.unresolvedCallbacks.append(lambda x, proxyObj=obj, proxy=vrayProxy: (selectObject(proxyObj), setattr(proxy, 'file', x)))
+                    self.unresolvedCallbacks.append(lambda x, proxyObj=obj, proxy=vrayProxy: setProxyFile(proxyObj, proxy, x))
             elif isObjectVRayDecal(obj) and treeHasNodes(obj.vray.ntree) and (getNodeByType(obj.vray.ntree, 'VRayNodeDecalOutput') is not None):
                 checkNodeTreeAssets(obj.data, obj.vray.ntree)
 
@@ -388,6 +400,53 @@ def _resolveDropTargetObject(settings):
     if obj is None:
         debug.printDebug(f"Cosmos drop: target object {name!r} no longer in scene")
     return obj
+
+
+def _resolveEnmeshSource(settings):
+    """The object an imported enmesh is to tile over: the one the asset was dropped on, or the
+    active object for an import from the Cosmos browser's Import button. None when there is none,
+    or when it cannot be an enmesh source.
+
+    Must be called before the asset's tile is imported, which makes the tile the active object.
+    """
+    if getattr(settings, 'dropTargetObject', ''):
+        obj = _resolveDropTargetObject(settings)
+    elif getattr(settings, 'hasDropCoords', False):
+        # Dropped over empty space. What is selected has nothing to do with a drop.
+        return None
+    else:
+        obj = bpy.context.view_layer.objects.active
+        if (obj is not None) and not obj.select_get():
+            obj = None
+
+    return obj if (obj is not None) and filterEnmeshSourceObject(obj) else None
+
+
+def _importedAssetType(settings, isSetMember: bool, isPresetModel: bool):
+    """Return the type to import an asset as and, for an "Enmesh", the GeomEnmesh plugin from its
+    extras file. An Enmesh asset comes in as just its tile, a plain "VRMesh", where it cannot be
+    made an enmesh.
+    """
+    if settings.assetType != "Enmesh":
+        return settings.assetType, None
+
+    if isSetMember or isPresetModel:
+        # A set or a preset places its models itself. Enmeshes are not supported in either.
+        return "VRMesh", None
+
+    if not features.isEnabled(features.Feature.ENMESH):
+        return "VRMesh", None
+
+    enmeshDesc = None
+    if os.path.exists(settings.settingsFile):
+        enmeshDesc = getPluginByType(parseVrmat(settings.settingsFile), 'GeomEnmesh')
+
+    if enmeshDesc is None:
+        debug.printWarning(f"Cosmos asset '{settings.assetName}' has no enmesh settings in its extras "
+                           f"file '{settings.settingsFile}', importing it as a plain model")
+        return "VRMesh", None
+
+    return "Enmesh", enmeshDesc
 
 
 def _isCosmosAssetObject(obj):
@@ -667,7 +726,8 @@ def assetImportTimerFunction():
                     cosmos_variants.applySwap(settings, COSMOS_SCALE_UNIT)
                     continue
 
-                match(settings.assetType):
+                assetType, enmeshDesc = _importedAssetType(settings, isSetMember, isPresetModel)
+                match(assetType):
                     case "Material":
                         if not os.path.exists(settings.matFile):
                             cosmos_notify.error(f"VRmat file {settings.matFile} does not exist")
@@ -755,6 +815,18 @@ def assetImportTimerFunction():
                         elif isPresetModel:
                             setHandled = cosmos_scatter_preset.notePresetModel(settings, ob)
 
+                    case "Enmesh":
+                        # The tile is not aligned to the drop surface like a model: turning it in
+                        # its crop box would turn the tiles on the source as well.
+                        sourceObj = _resolveEnmeshSource(settings)
+                        _, err = importCosmosEnmesh(settings, enmeshDesc, sourceObj, COSMOS_SCALE_UNIT)
+                        assetImported = not err
+                        if err:
+                            cosmos_notify.error(f"Error while importing asset '{_assetLabel(settings)}': {err}")
+                        elif sourceObj is None:
+                            assetWarning = (f"Imported '{_assetLabel(settings)}' as an enmesh with no source "
+                                            f"object. Pick one in its V-Ray Enmesh panel")
+
                     case "HDRI":
                         assetImported = importHDRI(
                             settings.matFile, settings.lightFile, settings.packageId, settings.revisionId,
@@ -828,15 +900,15 @@ def assetImportTimerFunction():
                 # produce no object of their own (a material) and the ones whose import
                 # failed - otherwise the set never reaches completion and never gets
                 # parented. VRMesh members are counted above, once their object is built.
-                if isSetMember and settings.assetType != "VRMesh":
-                    if not settings.assetType:
+                if isSetMember and assetType != "VRMesh":
+                    if not assetType:
                         # The server reports a member it could not import with no asset type,
                         # so the set can stop waiting for it right away.
                         debug.printError(
-                            f"Chaos Cosmos Asset Set: a member could not be imported and was "
-                            f"skipped. See the log above for the reason."
+                            "Chaos Cosmos Asset Set: a member could not be imported and was "
+                            "skipped. See the log above for the reason."
                         )
-                    elif settings.assetType != "AssetSet":
+                    elif assetType != "AssetSet":
                         # Not reported by the server, which does not know how the addon
                         # places the members. Logged rather than shown: it is per member,
                         # and the member did arrive - the set reports the outcome once.
@@ -848,11 +920,11 @@ def assetImportTimerFunction():
 
                 # Same for a preset's models: a failure report arrives with no asset type at all,
                 # and it still has to be counted or the preset waits out its whole idle timeout.
-                if isPresetModel and settings.assetType != "VRMesh":
-                    if not settings.assetType:
+                if isPresetModel and assetType != "VRMesh":
+                    if not assetType:
                         debug.printError(
-                            f"Chaos Scatter preset: a model could not be imported and was "
-                            f"skipped. See the log above for the reason."
+                            "Chaos Scatter preset: a model could not be imported and was "
+                            "skipped. See the log above for the reason."
                         )
                     else:
                         # Per model, so logged rather than shown - see the set member above.
@@ -868,9 +940,9 @@ def assetImportTimerFunction():
                 # gave up waiting, which is now just a loose object in the scene.
                 # An AssetSet, a ScatterPreset and a failure report all add nothing of their own
                 # (the preset pushes its step when it finalizes, like a set).
-                if (not setHandled) and settings.assetType \
-                        and (settings.assetType not in ("AssetSet", "ScatterPreset")):
-                    bpy.ops.ed.undo_push(message="Import Cosmos " + settings.assetType)
+                if (not setHandled) and assetType \
+                        and (assetType not in ("AssetSet", "ScatterPreset")):
+                    bpy.ops.ed.undo_push(message="Import Cosmos " + assetType)
 
             # Counted here, after the asset has been placed, and once per import
             # regardless of type: a drop of several assets is done with when all of

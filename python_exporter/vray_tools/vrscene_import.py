@@ -10,7 +10,6 @@ import queue
 import time
 
 from vray_blender.bin import VRayBlenderLib as vray
-from vray_blender.vray_tools import import_common
 
 
 # Events from the native import callbacks, drained by the modal operator's timer or by

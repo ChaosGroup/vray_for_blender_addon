@@ -74,6 +74,16 @@ def setCurrentScriptNum(scriptNum: int):
     _currentScriptNum = scriptNum
 
 
+def savedWithVRay(scene) -> bool:
+    """ True if `scene` was saved with V-Ray. Upgrade scripts that keep the look of an old
+        default use this to leave brand new and non-V-Ray scenes on the new default: they run
+        the whole chain too, since an unstamped scene reports upgrade number 1. """
+    from vray_blender.version import getSceneVersionString
+    # Only the active scene is stamped on save; on a full load it speaks for the whole file.
+    return bool(getSceneVersionString(scene)) or \
+        (not isImportScopeActive() and bool(getSceneVersionString()))
+
+
 def scoped(collection):
     """ Yield only the in-scope datablocks of `collection` (all of them when no
         scope is active). """
@@ -103,6 +113,17 @@ def scopedForUpgrade(collection):
             continue
         if getDatablockUpgradeNumber(db, _scopeDefaultVersion) < _currentScriptNum:
             yield db
+
+
+def vrayNodeTrees(scopeFn):
+    """ Yield the node trees of the materials, worlds and lights and the node groups that scopeFn
+        (scoped or scopedForUpgrade) lets through.
+    """
+    for collection in (bpy.data.materials, bpy.data.worlds, bpy.data.lights):
+        for block in scopeFn(collection):
+            if ntree := getattr(block, 'node_tree', None):
+                yield ntree
+    yield from scopeFn(bpy.data.node_groups)
 
 
 def stampScopedDatablocks(toNum: int):
@@ -285,7 +306,7 @@ def _copyNode(ctx: UpgradeContext, srcNode: bpy.types.Node, targetNode: bpy.type
     assert srcNode is not None
     assert targetNode is not None
 
-    # Skip custom V-Ray nodes that don’t correspond to actual V-Ray plugins
+    # Skip custom V-Ray nodes that don't correspond to actual V-Ray plugins
     if srcNode.vray_plugin == 'NONE':
         return
 
@@ -385,7 +406,7 @@ def _createNodeLinks(ctx: UpgradeContext, nodeLinks: list[bpy.types.NodeLink]):
                     continue
                 ctx.nodeTree.links.new(fromSocket, toSocket)
         except Exception as e:
-            failedLinks.append(f"'{fromNode.name}' couldn't be connected to '{toNode.name}'\nException: {e}")
+            failedLinks.append(f"'{link.fromNodeName}' couldn't be connected to '{link.toNodeName}'\nException: {e}")
 
     return failedLinks
 
@@ -626,7 +647,7 @@ def _readSourceBaselineVersion(sourcePath: str) -> int:
     _readingSourceFile = True
     try:
         try:
-            with bpy.data.libraries.load(sourcePath, link=True) as (dataFrom, dataTo):
+            with bpy.data.libraries.load(sourcePath, link=True) as (dataFrom, dataTo):  # type: ignore[func-returns-value]
                 if not dataFrom.scenes:
                     return int(version.getAddonUpgradeNumber())
                 dataTo.scenes = list(dataFrom.scenes)
@@ -659,7 +680,7 @@ def readSourceCurvesData(sourcePath: str) -> dict:
     _readingSourceFile = True
     try:
         try:
-            with bpy.data.libraries.load(sourcePath, link=True) as (dataFrom, dataTo):
+            with bpy.data.libraries.load(sourcePath, link=True) as (dataFrom, dataTo):  # type: ignore[func-returns-value]
                 dataTo.node_groups = [name for name in dataFrom.node_groups if name == _CURVES_NODE_TREE_NAME]
         except Exception:
             return {}

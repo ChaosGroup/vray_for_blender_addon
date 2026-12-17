@@ -5,7 +5,7 @@
 
 import bpy
 
-from vray_blender.exporting.tools import getActiveInputFarNodeLinks, getActiveOutputFarNodeLinks, getFirstSocketLink
+from vray_blender.exporting.tools import getActiveInputFarNodeLinks, getActiveOutputFarNodeLinks, getSourceLinkThroughReroutes
 from vray_blender.lib.blender_utils import isCollection
 from vray_blender.lib.mixin import VRayNodeBase
 from vray_blender.nodes import links as NodeLinks
@@ -230,13 +230,11 @@ def resolveSelectorNode(toSock: bpy.types.NodeSocket):
         This is specific to Selectors because they implement their own resolution
         and we only need to find the first of the subtree of connected selectors.
     """
-    if not (link := getFirstSocketLink(toSock)):
+    if not (link := getSourceLinkThroughReroutes(toSock)):
         return None
 
     fromNode = link.from_node
-    if fromNode.bl_idname == 'NodeReroute':
-        return resolveSelectorNode(fromNode.inputs[0])
-    elif fromNode.bl_idname in ('VRayNodeMultiSelect', 'VRayNodeSelectObject'):
+    if fromNode.bl_idname in ('VRayNodeMultiSelect', 'VRayNodeSelectObject'):
         return fromNode
     
 

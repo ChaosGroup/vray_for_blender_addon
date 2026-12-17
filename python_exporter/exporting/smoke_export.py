@@ -10,8 +10,7 @@ from mathutils import Matrix
 
 from vray_blender.exporting import tools
 from vray_blender.exporting.plugin_tracker import getObjTrackId
-from vray_blender.lib.defs import AttrPlugin, ExporterContext, ExporterBase, PluginDesc
-from vray_blender.lib.export_utils import exportPlugin
+from vray_blender.lib.defs import AttrPlugin, ExporterContext, ExporterBase
 from vray_blender.lib.names import Names
 
 
@@ -32,7 +31,7 @@ class SmokeExporter(ExporterBase):
         self.objTracker = ctx.objTrackers['OBJ']
 
 
-    def exportVolume(self, obj: bpy.types.Object, exportGeometry: bool, isVisible, domainRes=[32,32,32]):
+    def exportVolume(self, obj: bpy.types.Object, exportGeometry: bool, isVisible, domainRes=[32,32,32]):  # noqa: B006
         assert obj.is_evaluated, f"Evaluated object expected: {obj.name}"
 
         data = SmokeData(Names.object(obj))

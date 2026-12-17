@@ -2,7 +2,6 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-import bpy
 from vray_blender.utils.upgrade_scene import sceneNeedsUpgrade, upgradeScene
 
 UPGRADE_INFO = {

@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-import blf, bpy, gpu, gpu_extras, json, os, requests, subprocess, sys, threading, time
+import blf, bpy, gpu, gpu_extras, json, os, re, requests, subprocess, sys, threading, time
 
 import gpu_extras.presets
 
@@ -12,9 +12,15 @@ import vray_blender.bin.VRayBlenderLib as vray
 from vray_blender import debug
 from vray_blender.engine.render_engine import VRayRenderEngine
 from vray_blender.engine.renderer_ipr_vfb  import VRayRendererIprVfb
+from vray_blender.engine.renderer_prod_base import VRayRendererProdBase
 from vray_blender.engine.vfb_event_handler import VfbEventHandler
 from vray_blender.lib.defs import ExporterType, RendererMode
 from vray_blender.lib.path_utils import getIconsDir
+from vray_blender.lib import blender_utils
+from vray_blender.lib.mixin import VRayOperatorBase
+from vray_blender.lib.engine_utils import pollEngine
+from vray_blender.ui.community_edition import getLimitedFeatureDescription, drawCELimitedFeatureWarning
+from vray_blender.ui.gpu_overlay import tagRedrawView3D
 
 COMMAND_SERVER_PORT = 20702
 
@@ -110,6 +116,9 @@ def _getFileVersion(path: str):
     return verInfo.dwProductVersionMS
 
 def _getRequestUrl(vantageAddress: str, urlPath: str) -> str:
+    # An IPv6 literal needs brackets in a URL, or its colons read as the port
+    if ":" in vantageAddress and not vantageAddress.startswith("["):
+        vantageAddress = f"[{vantageAddress}]"
     return f"http://{vantageAddress}:" + str(COMMAND_SERVER_PORT) + urlPath
 
 def _sendPing(vantageAddress: str):
@@ -140,14 +149,21 @@ def _getVantageStatus(vantageAddress: str):
     #        print("DEBUG:", vantage_status_string)
     #        last_status_string = vantage_status_string
 
+    # Callers treat any falsy result as "no status", so report what was wrong and return None
     try:
         resultJson = json.loads(vantageStatusString)
     except json.JSONDecodeError:
-        return "Failed parsing JSON response from Vantage command result"
+        debug.printError("Failed parsing JSON response from Vantage command result")
+        return None
+
+    if not isinstance(resultJson, dict):
+        debug.printError("Vantage getStatus response is not a JSON object")
+        return None
 
     for key in ["state", "liveLinkState", "offlineTaskState"]:
-        if key not in resultJson or not isinstance(resultJson[key], str):
-            return f"Missing '{key}' string property in getStatus response"
+        if not isinstance(resultJson.get(key), str):
+            debug.printError(f"Missing '{key}' string property in getStatus response")
+            return None
 
     status = VantageStatusData()
     status.state = resultJson["state"]
@@ -245,9 +261,6 @@ class VRayRendererVantageLiveLink(VRayRendererIprVfb):
             if not vantageState or vantageState == "Startup" or vantageState == "LoadingScene":
                 return VantageInitStatus.VantageFailedToStart
 
-            if vantageState == "RunningInteractive":
-                return VantageInitStatus.Success
-
         vantageState = _getVantageStatus(vantageHost)
         if not vantageState:
             return VantageInitStatus.VantageFailedToStart if sys.platform == "win32" else VantageInitStatus.VantageConnectionFailed
@@ -257,7 +270,8 @@ class VRayRendererVantageLiveLink(VRayRendererIprVfb):
                 return VantageInitStatus.VantageServerBusy
 
             # Due to recent changes in the DR2 protocols we can only support Vantage 3.0 and above.
-            if vantageState.appVersion < "3.0.0":
+            # Compare numerically; as strings "10.0.0" < "3.0.0". A missing version reads as unsupported.
+            if tuple(int(part) for part in re.findall(r"\d+", vantageState.appVersion)[:3]) < (3, 0, 0):
                 return VantageInitStatus.VantageUnsupportedVersion
 
             return VantageInitStatus.Success
@@ -318,6 +332,127 @@ def getVantageCheckStatus():
     # A check that raised has no status. The thread has printed the error.
     return _vantageCheckStatus[0] if _vantageCheckStatus else VantageInitStatus.VantageFailedToStart
 
+def _sendCommand(vantageAddress: str, commandData: dict):
+    """ Send a command to the Vantage command server and return the parsed JSON reply. """
+    try:
+        response = requests.post(_getRequestUrl(vantageAddress, "/command"), json=commandData, timeout=5)
+        response.raise_for_status()
+        return response.json()
+    except (requests.RequestException, ValueError) as e:
+        raise VantageAnimationError(f"Vantage command '{commandData['command']}' failed: {e}") from e
+
+
+class VantageAnimationError(Exception):
+    pass
+
+
+class VantageSequence:
+    """ A Vantage Live Link sequence render, ported from V-Ray for Cinema 4D. Vantage picks the
+        frames: each one is exported to the Live Link renderer, then Vantage is told to continue
+        and asks for the next one.
+        Waits by polling the Vantage command server, checking isCancelled() in between.
+    """
+    # The Live Link sequence commands need DR2 support in Vantage.
+    MIN_VANTAGE_VERSION = (3, 1, 0)
+    POLL_SECONDS = 0.1
+    CONNECT_TIMEOUT_SECONDS = 5 * 60
+    START_TIMEOUT_SECONDS = 10 * 60
+
+    def __init__(self, vantageHost: str, isCancelled):
+        self.host = vantageHost
+        self.isCancelled = isCancelled
+        # The last frame picked in the Vantage dialog
+        self.endFrame = None
+        # Set when Vantage has rendered the whole sequence
+        self.completed = False
+
+    def start(self, startFrame: int, endFrame: int, fps: float):
+        """ Start the sequence and wait for the user to confirm it in Vantage. Return the first
+            frame to render, or None if it was cancelled.
+        """
+        if not self._waitForLinkEstablished():
+            return None
+
+        taskId = _sendCommand(self.host, {
+            "command": "startLiveLinkSequence",
+            "useUiParams": True,
+            "startFrame": startFrame,
+            "endFrame": endFrame,
+            "fps": fps
+        })["taskID"]
+
+        if (status := self._waitForAnimationStart(taskId)) is None:
+            self.cancel()
+            return None
+
+        self.endFrame = status.offlineEndFrame
+        return status.offlineCurrentFrame
+
+    def renderFrame(self, frame: int):
+        """ Have Vantage render the exported frame. Return the next frame to export, or None
+            when the sequence is over.
+        """
+        # Vantage applies the continue command after reading the scene changes, but it has to
+        # arrive after it has started reading them.
+        time.sleep(0.1)
+        _sendCommand(self.host, {"command": "continueLiveLinkSequence"})
+
+        for status in self._poll():
+            if status.state == "RenderingOffline" and status.offlineTaskState == "AwaitingUpdate":
+                # Vantage does not report the next frame right away when it starts waiting.
+                if status.offlineCurrentFrame != frame:
+                    return status.offlineCurrentFrame
+            elif status.state not in ("RenderingOffline", "RenderingOfflinePaused", "LoadingScene"):
+                if status.offlineTaskState != "Queued":
+                    # Either the last frame is done or the sequence was cancelled in Vantage. Vantage drops
+                    # the frames from the status when the sequence ends, so check the frame it was rendering.
+                    self.completed = frame >= self.endFrame
+                    return None
+
+        self.cancel()
+        return None
+
+    def cancel(self):
+        _sendCommand(self.host, {"command": "cancelLiveLinkSequence"})
+
+    def _getStatus(self) -> VantageStatusData:
+        if not (status := _getVantageStatus(self.host)):
+            raise VantageAnimationError(VantageInitStatus.VantageConnectionFailed.value)
+        return status
+
+    def _poll(self, timeoutSeconds = None):
+        """ Yield the Vantage status until cancelled or timed out. """
+        startTime = time.monotonic()
+        while not self.isCancelled():
+            yield self._getStatus()
+            if timeoutSeconds and (time.monotonic() - startTime > timeoutSeconds):
+                raise VantageAnimationError("Timed out waiting for Vantage")
+            time.sleep(self.POLL_SECONDS)
+
+    def _waitForLinkEstablished(self):
+        for status in self._poll(self.CONNECT_TIMEOUT_SECONDS):
+            if status.liveLinkState == "Connected":
+                if tuple(int(part) for part in re.findall(r"\d+", status.appVersion)[:3]) < self.MIN_VANTAGE_VERSION:
+                    raise VantageAnimationError("Rendering animations requires Vantage 3.1.0 or newer")
+                return True
+            if status.liveLinkState == "Offline":
+                raise VantageAnimationError("The Vantage Live Link server is offline")
+        return False
+
+    def _waitForAnimationStart(self, taskId: int):
+        """ Return the status Vantage started the sequence with, or None if it was cancelled. """
+        for status in self._poll(self.START_TIMEOUT_SECONDS):
+            if status.state in ("LoadingScene", "RenderingOffline"):
+                # Confirming the Vantage dialog queues more tasks, so the sequence has started only
+                # when a task after it has been processed.
+                if status.lastProcessedTaskID > taskId:
+                    return status
+            elif status.offlineTaskState == "None" and status.lastProcessedTaskID >= taskId:
+                # Cancelled in Vantage
+                return None
+        return None
+
+
 def drawCallbackVantage():
     startingSeconds = getVantageStartingSeconds()
     if startingSeconds is None:
@@ -353,3 +488,118 @@ def drawCallbackVantage():
         blf.position(0, x - width - 10, y + (ICON_PX_SIZE - height) / 2, 0)
         blf.draw(0, text)
         blf.disable(0, blf.SHADOW)
+
+
+class VRAY_MT_vantage(bpy.types.Menu):
+    bl_label = 'Chaos Vantage'
+    bl_idname = 'VRAY_MT_vantage'
+
+    @classmethod
+    def poll(cls, context):
+        return pollEngine(context)
+
+    def draw(self, context):
+        column = self.layout.column()
+        column.active = not vray.isCommunityEdition()
+        running = VRayRenderEngine.iprRenderer and isinstance(VRayRenderEngine.iprRenderer, VRayRendererVantageLiveLink)
+        if getVantageStartingSeconds() is not None:
+            column.operator(VRAY_OT_vantage_live_link.bl_idname, text="Starting Vantage...", icon='SORTTIME')
+        else:
+            column.operator(VRAY_OT_vantage_live_link.bl_idname, text="Live Link", icon = 'CHECKBOX_HLT' if running else 'CHECKBOX_DEHLT')
+        column.operator(VRAY_OT_vantage_render_animation.bl_idname, icon='RENDER_ANIMATION')
+
+
+class _VantageOperator(VRayOperatorBase):
+    """ Starts Vantage if it is not running and calls execute() once it is ready, without blocking
+        Blender. Not registered itself: Blender cannot register a subclass of a registered operator.
+    """
+    bl_options      = {'INTERNAL'}
+
+    def draw(self, context):
+        drawCELimitedFeatureWarning(self.layout)
+
+    @classmethod
+    def description(cls, context, properties):
+        return getLimitedFeatureDescription(cls.bl_description)
+
+    def _startVantage(self, context):
+        if not startVantageCheck(blender_utils.getVRayPreferences(context).vantage_host):
+            return {'CANCELLED'}
+
+        # Wait for the check without blocking Blender.
+        wm = context.window_manager
+        self._timer = wm.event_timer_add(0.2, window=context.window)
+        wm.modal_handler_add(self)
+        self._shownSeconds = 0
+        self._lastTimerDuration = 0.0
+        tagRedrawView3D()
+        return {'RUNNING_MODAL'}
+
+    def modal(self, context, event):
+        if self._timer.time_duration == self._lastTimerDuration:
+            return {'PASS_THROUGH'}
+        self._lastTimerDuration = self._timer.time_duration
+        if (status := getVantageCheckStatus()) is None:
+            # Repaint the viewport overlay when its elapsed seconds change.
+            if (seconds := getVantageStartingSeconds()) != self._shownSeconds:
+                self._shownSeconds = seconds
+                tagRedrawView3D()
+            return {'PASS_THROUGH'}
+
+        self.cancel(context)
+        tagRedrawView3D()
+        if status != VantageInitStatus.Success:
+            bpy.ops.vray.message_box('INVOKE_DEFAULT', message=f"Vantage Live Link failed:\n{status.value}", icon='ERROR', width=400)
+            return {'CANCELLED'}
+
+        return self.execute(context)
+
+    def cancel(self, context):
+        context.window_manager.event_timer_remove(self._timer)
+
+
+class VRAY_OT_vantage_live_link(_VantageOperator):
+    bl_idname       = "vray.vantage_live_link"
+    bl_label        = "Vantage Live Link"
+    bl_description  = "Vantage Live Link"
+
+    def invoke(self, context, event):
+        running = VRayRenderEngine.iprRenderer and (type(VRayRenderEngine.iprRenderer) is VRayRendererVantageLiveLink)
+        if running:
+            VfbEventHandler.stopVantageLiveLink()
+            return {"FINISHED"}
+
+        if vray.isCommunityEdition():
+            return self.execute(context)
+
+        return self._startVantage(context)
+
+    def execute(self, context: bpy.types.Context):
+        if not vray.isCommunityEdition():
+            VfbEventHandler.stopViewportRender()
+            VfbEventHandler.stopInteractiveRender()
+            VfbEventHandler.startVantageLiveLink()
+        else:
+            return context.window_manager.invoke_popup(self, width=400)
+
+        return { 'FINISHED' }
+
+
+class VRAY_OT_vantage_render_animation(_VantageOperator):
+    bl_idname       = "vray.vantage_render_animation"
+    bl_label        = "Render Animation"
+    bl_description  = "Render the scene animation with the production render settings in Chaos Vantage"
+
+    def invoke(self, context, event):
+        if vray.isCommunityEdition() or isinstance(VRayRenderEngine.iprRenderer, VRayRendererVantageLiveLink):
+            # Vantage is running if the Live Link is.
+            return self.execute(context)
+
+        return self._startVantage(context)
+
+    def execute(self, context: bpy.types.Context):
+        if vray.isCommunityEdition():
+            return context.window_manager.invoke_popup(self, width=400)
+
+        VfbEventHandler.startVantageAnimation(VRayRendererProdBase.getActiveUIRegionContext())
+        return {'FINISHED'}

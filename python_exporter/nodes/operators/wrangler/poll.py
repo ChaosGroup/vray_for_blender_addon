@@ -4,7 +4,6 @@
 
 """ Shared poll helpers for the V-Ray node-editor operators. """
 
-import bpy
 
 
 # The V-Ray node-editor dropdown registers a single user-facing editor type
@@ -24,9 +23,21 @@ def isVrayEditor(context) -> bool:
     return getattr(space, 'tree_type', '') == VRAY_TREE_TYPE
 
 
-def hasEditTree(context) -> bool:
+def hasTree(context) -> bool:
+    """ True when the editor shows a tree, editable or not. For menus and selection. """
     space = context.space_data
     return bool(space and getattr(space, 'edit_tree', None))
+
+
+def hasEditTree(context) -> bool:
+    """ True when the editor shows a tree the user may change, as Blender's own node edit operators
+        check it. Python can still write to a linked tree, but the edits are lost on save.
+    """
+    if not hasTree(context):
+        return False
+    ntree = context.space_data.edit_tree
+    override = ntree.override_library
+    return ntree.is_editable and not (override and override.is_system_override)
 
 
 def hasSelection(context, minCount: int = 1) -> bool:

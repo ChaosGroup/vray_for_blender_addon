@@ -8,8 +8,8 @@ from collections import defaultdict
 
 from mathutils import Matrix
 
-from vray_blender import debug
-from vray_blender.exporting import tools
+from vray_blender import debug, features
+from vray_blender.exporting import enmesh_export, tools, volume_export
 from vray_blender.exporting.instance_attrs import InstanceAttrResolver, KIND_INT, KIND_COLOR
 from vray_blender.exporting.mtl_export import getMtlTopologyUpdates
 from vray_blender.exporting.node_export import exportNodePlugin
@@ -17,15 +17,13 @@ from vray_blender.exporting.plugin_tracker import getObjTrackId
 from vray_blender.lib.blender_utils import TestBreak, NonGeometryTypes
 from vray_blender.lib.defs import ExporterBase, ExporterContext, AttrPlugin
 from vray_blender.lib.names import Names
+from vray_blender.plugins.geometry.GeomEnmesh import getVRayEnmeshInstancerName
 from vray_blender.plugins.geometry.GeomHair import getGeomHairPluginName
 from vray_blender.plugins.geometry.VRayDecal import isPluginVRayDecal
 
 from vray_blender.lib import plugin_utils
 from vray_blender.bin import VRayBlenderLib as vray
 
-
-# mathutils gained the buffer protocol in Blender 5.0.
-_MATRIX_HAS_BUFFER = bpy.app.version >= (5, 0, 0)
 
 # Data holder passed to C++ for GeomInstancer export.
 # Fields are separate contiguous numpy arrays for efficient bulk processing.
@@ -71,8 +69,7 @@ class Instancer:
 
         # Rows staged flat and converted a chunk at a time; a row assignment per instance
         # goes through the sequence protocol element by element. Chunked to bound memory.
-        self._tmRows       = []
-        self._idRows       = []
+        self._idRows      = []
         self._pending      = 0
         self._flushedCount = 0
 
@@ -90,11 +87,6 @@ class Instancer:
         start = self._flushedCount
         self._idsBuf[start:start + pending] = np.array(self._idRows, np.int32).reshape(pending, 8)
         self._idRows.clear()
-
-        if not _MATRIX_HAS_BUFFER:
-            self._tmsBuf[start:start + pending] = \
-                np.array(self._tmRows, np.float32).reshape(pending, 4, 4)
-            self._tmRows.clear()
 
         self._flushedCount = start + pending
         self._pending = 0
@@ -145,15 +137,7 @@ class Instancer:
             self._grow()
 
         n = self._count
-        if _MATRIX_HAS_BUFFER:
-            self._tmsBuf[n] = tm        # buffer protocol, a straight memcpy
-        else:
-            # Without it, assigning a Matrix walks 4 Vectors and 16 PyFloats.
-            appendRow = self._tmRows.extend
-            appendRow(tm[0])
-            appendRow(tm[1])
-            appendRow(tm[2])
-            appendRow(tm[3])
+        self._tmsBuf[n] = tm        # buffer protocol, a straight memcpy
 
         # No buffer protocol either, and indexing re-reads the whole 8-int array per element.
         self._idRows.extend(persistentId)
@@ -216,7 +200,16 @@ class InstancerExporter(ExporterBase):
         self.instTracker      = ctx.objTrackers['INSTANCER']
         self._attrResolvers   = {}  # instancer track id -> InstanceAttrResolver | False
         self._instancerNames  = {}  # instancer track id -> Names.instancer() result
-        self._exportedDecals  = defaultdict(set)  # instancer track id -> per-instance decal plugin names
+        # instancer track id -> names of the per-instance plugins exported outside the GeomInstancer
+        # (decals, clippers and clip mesh Nodes), see _removeStaleInstancePlugins()
+        self._exportedInstancePlugins = defaultdict(set)
+
+        # Enmeshes tiling over the instances of their source object, see _addEnmeshInstance().
+        self._enmeshesBySource   = {}  # source track id -> enmesh objects rebuilt this pass
+        self._enmeshInstancers   = {}  # enmesh track id -> Instancer
+        self._enmeshPrototypes   = {}  # (enmesh track id, instanced mesh session_uid) -> (GeomEnmesh, Node) names
+        self._enmeshSourceGeoms  = {}  # instanced mesh session_uid -> geometry plugin to tile over or None
+        self._enmeshRefNodes     = {}  # enmesh track id -> GeomEnmesh.ref_nodes, shared by its GeomEnmesh plugins
 
 
     def _resolveInstanceAttrs(self, inst: bpy.types.DepsgraphObjectInstance, parentTrackId: int):
@@ -281,8 +274,12 @@ class InstancerExporter(ExporterBase):
         instTrackIdOverride: int = None,
         nameOverride: str = None,
         tmOverride: Matrix | None = None,
-        parentTrackId: int = None
+        parentTrackId: int = None,
+        instAttrs: dict = None
     ):
+        """ 'instAttrs' are the instance's attribute values if the caller has resolved them already,
+            see _resolveInstanceAttrs().
+        """
         instancedObj = inst.instance_object     # The object being instanced
 
         if instancedObj.type not in tools.EXPORTED_OBJECT_TYPES:
@@ -292,9 +289,11 @@ class InstancerExporter(ExporterBase):
 
         instancer, parentTrackId = self._getInstancer(inst, instTrackIdOverride, nameOverride, parentTrackId)
 
+        if instAttrs is None:
+            instAttrs = self._resolveInstanceAttrs(inst, parentTrackId)
+
         tm = tmOverride if tmOverride is not None else inst.matrix_world
-        instancer.append(inst.persistent_id, tm, nodePluginName,
-                         self._resolveInstanceAttrs(inst, parentTrackId))
+        instancer.append(inst.persistent_id, tm, nodePluginName, instAttrs)
 
 
     def export(self):
@@ -327,45 +326,84 @@ class InstancerExporter(ExporterBase):
                 TestBreak.check(self)
 
 
-    def _exportGeometryInstance(
-        self,
-        inst: bpy.types.DepsgraphObjectInstance,
-        obj: bpy.types.Object,
-        shouldExportGeometry: bool,
-        exportedGeometry: dict,
-        exportedNodes: dict,
-    ):
-        dataID = id(obj.data)
+    def _sceneDataName(self, obj: bpy.types.Object, dataID: int):
+        """ Return the name of the geometry the scene pass keeps up to date for the instanced data block,
+            or None. Only the instanced object's own scene geometry counts - finding another object which
+            uses the same data block would take a walk over the whole scene.
+        """
+        if self.isProxyExport:
+            # Proxy export looks the material slot offsets up by mesh name, see _applyProxyMaterialSlotOffset().
+            return None
 
-        nonInstDataName = Names.objectData(obj.original)
-        instDataName = Names.objectData(obj, inst)
-        # If the non-instanced object has already exported this data, skip re-export.
-        nonInstancedObjDataExported = (nonInstDataName == instDataName) \
-            and self.persistedState.objDataTracker.dataExported(nonInstDataName)
+        # The objects the scene pass exports, see GeometryExporter._exportObjects().
+        trackId = getObjTrackId(obj)
+        if (trackId not in self.geomExporter.dgObjectIds) and (trackId not in self.referencedObjects):
+            return None
 
+        if trackId in self.persistedState.objectsWithStaleGeometry:
+            # E.g. not part of this motion blur sample yet.
+            return None
+
+        # Matched by the data block, because raw geometry nodes instances report the instancer as their
+        # object, and their geometry can have the same name as the instancer's own.
+        sceneObj = obj.original.evaluated_get(self.dg)
+        if (sceneObj.data is None) or (sceneObj.data.session_uid != dataID) or sceneObj.vray.isVRayFur:
+            return None
+
+        dataName = Names.objectData(sceneObj)
+        return dataName if self.persistedState.objDataTracker.dataExported(dataName) else None
+
+
+    def _instanceGeometryNeedsExport(self, inst: bpy.types.DepsgraphObjectInstance, obj: bpy.types.Object,
+                                     shouldExportGeometry: bool):
         # 'shouldExportGeometry' only reflects what the depsgraph reported as updated, which misses
         # instances whose geometry was never exported in the first place. Pointing an instancer at a
         # different collection is such a case: Blender tags only the instancer object, so none of the
         # newly instanced objects look "changed". Exporting just the Node then leaves it pointing at a
         # geometry plugin that does not exist and the whole instancer renders empty.
-        instDataMissing = not self.persistedState.objDataTracker.dataExported(instDataName)
+        instDataMissing = not self.persistedState.objDataTracker.dataExported(Names.objectData(obj, inst))
 
-        exported = self.geomExporter.exportObject(
-            obj,
-            exportGeometry=(not nonInstancedObjDataExported) and (shouldExportGeometry or instDataMissing),
-            isVisible=False,
-            instance=inst,
-            asyncExport=False
-        )
+        return shouldExportGeometry or instDataMissing
 
-        if exported:
-            exportedNodes[dataID] = Names.vrayNode(Names.object(obj, inst))
-            exportedGeometry[dataID] = inst.random_id
 
-        # Clear temp meshes created while the instance iterator is valid.
+    def _clearTempMeshes(self):
+        """ Clear temp meshes created while the instance iterator is valid. """
         for tempMeshObject in self.objectsWithTempMeshes:
             tempMeshObject.to_mesh_clear()
         self.objectsWithTempMeshes.clear()
+
+
+    def _exportGeometryInstance(
+        self,
+        inst: bpy.types.DepsgraphObjectInstance,
+        obj: bpy.types.Object,
+        dataID: int,
+        nodeKey: tuple[int, int],
+        shouldExportGeometry: bool,
+        exportedGeometry: dict,
+        exportedNodes: dict,
+    ):
+        # Instance geometry is named after the instance which exported it, so without this every object
+        # using the data block, and the object itself when it is also rendered directly, would export
+        # its own copy.
+        sharedDataName = exportedGeometry.get(dataID)
+        if (not sharedDataName) and (sharedDataName := self._sceneDataName(obj, dataID)):
+            self.geomExporter.markMeshInstanced(sharedDataName)
+
+        exported = self.geomExporter.exportObject(
+            obj,
+            exportGeometry=self._instanceGeometryNeedsExport(inst, obj, shouldExportGeometry),
+            isVisible=False,
+            instance=inst,
+            asyncExport=False,
+            sharedDataName=sharedDataName
+        )
+
+        if exported:
+            exportedNodes[nodeKey] = Names.vrayNode(Names.object(obj, inst))
+            exportedGeometry.setdefault(dataID, sharedDataName or Names.objectData(obj, inst))
+
+        self._clearTempMeshes()
 
 
     def exportInstances(self):
@@ -389,23 +427,32 @@ class InstancerExporter(ExporterBase):
         self._furVisibilityChanges   = {}
         self._recreatedMaterialCache = {}
         self._scatterCache           = {}
+        self._clipperCache           = {}
+        self._enmeshCache            = {}
 
         # 'self' is an 'ExporterBase', so it copy-inherits all ExporterContext fields
         # ('activeInstancers', 'dgUpdates', 'dg', ...). 'self.ctx' is the *Blender* context,
         # not the exporter context.
         self._newInstancers = self.activeInstancers.difference(self.persistedState.activeInstancers)
         self._mtlTopologyUpdates = getMtlTopologyUpdates()
+        self._volumeMtlUpdates = volume_export.getUpdatedVolumeMaterials(self) if features.isEnabled(features.Feature.VOLUMES) else set()
         # Objects selected by fur objects that have been updated.
         self._updatedFurGizmoObjTrackIdSet = set(p.gizmoObjTrackId for p in self.updatedFurInfo)
+        self._enmeshesToRetile = self._collectEnmeshesToRetile()
 
         if self._canSkipInstanceWalk():
+            if self._enmeshesToRetile:
+                self._retileEnmeshes()
             return
 
         instancersToRebuild, membership = self._collectInstancersToRebuild()
+        # A rebuilt source has all its enmeshes tiled over again. Re-tiling alone leaves its GeomInstancer as is.
+        self._enmeshesBySource = self._collectEnmeshesBySource(instancersToRebuild, self._enmeshesToRetile)
+
         instancedByParent = self._walkAndExportInstances(instancersToRebuild)
 
         emptiedInstancers = self._clearVanishedInstancers(membership)
-        self._disableStaleDecals(instancersToRebuild)
+        self._removeStaleInstancePlugins(instancersToRebuild)
 
         # An instancer that was just emptied produced no instances, so the walk recorded nothing for
         # it - and _canSkipInstanceWalk() derives every one of its per instancer signals from this
@@ -425,11 +472,15 @@ class InstancerExporter(ExporterBase):
 
         # Export the collected instancer data
         self.export()
+        self._exportEnmeshInstancers()
 
         # Only after a successful export - if it raises, the old snapshot has to survive so that
         # the next pass still sees these instancers as changed. Replaced wholesale rather than
         # updated, so that instancers which no longer exist drop out on their own.
         self.persistedState.instancerMembership = membership
+
+        # Likewise, a failed pass leaves the enmesh re-tiling requests to the next one.
+        self.persistedState.requestedEnmeshRetiles.clear()
 
 
     def _canSkipInstanceWalk(self):
@@ -445,6 +496,8 @@ class InstancerExporter(ExporterBase):
 
             Deliberately conservative: any signal that could feed a predicate in a way this
             pre-check does not model forces the walk.
+
+            Enmeshes to tile over again do not count, see _retileEnmeshes().
         """
         if self.fullExport or self.allObjectsChanged:
             return False
@@ -461,7 +514,7 @@ class InstancerExporter(ExporterBase):
             # Nothing recorded yet - the first pass has to walk.
             return False
 
-        if self._newInstancers or self._mtlTopologyUpdates or self._updatedFurGizmoObjTrackIdSet:
+        if self._newInstancers or self._mtlTopologyUpdates or self._volumeMtlUpdates or self._updatedFurGizmoObjTrackIdSet:
             return False
 
         if set(known) & set(self.objectsWithUpdatedVisibility):
@@ -574,6 +627,7 @@ class InstancerExporter(ExporterBase):
             # loop, so a per object trigger would rebuild one out of a single instance.
             if self._hasInstancerChanged(objTrackId, instancerTrackId) \
                     or self._hasRecreatedMaterial(objTrackId, obj) \
+                    or ((obj.type == 'VOLUME') and any(getObjTrackId(s.material) in self._volumeMtlUpdates for s in obj.material_slots if s.material)) \
                     or objTrackId in self._updatedFurGizmoObjTrackIdSet \
                     or self._hasFurVisibilityChanged(objTrackId):
                 instancersToRebuild.add(instancerTrackId)
@@ -587,28 +641,31 @@ class InstancerExporter(ExporterBase):
         return instancersToRebuild, membership
 
 
-    def _walkAndExportInstances(self, instancersToRebuild: set):
+    def _walkAndExportInstances(self, instancersToRebuild: set, onlyEnmeshSources: bool = False):
         """ Main export loop: emit per-instance geometry/light/fur/decal data and collect
             instances into 'Instancer' items which will be exported to 'GeomInstancer'
             plugins.
 
+            'onlyEnmeshSources' skips the instances of every instancer other than the sources in
+            self._enmeshesBySource, see _retileEnmeshes().
+
             Returns instancedByParent: dict[int, set[int]] - the objects instanced under each
-            parent this pass, for the next pass's '_canSkipInstanceWalk()' check.
+            parent this pass, for the next pass's '_canSkipInstanceWalk()' check. Partial with
+            'onlyEnmeshSources'.
         """
         # If object meshes are generated from a GN tree, they won't be assigned a unique vray IDs.
-        # Track the first exported instance of each object, matching the rest of the instances by
-        # the object's data pointer.
+        # Track the first exported instance of each data block, matching the rest of the instances by
+        # the session_uid of the object's data. Not by name, which modified and GN-generated meshes share.
         # NOTE: We rely on the order of the instances being always the same;
         # if not, an additional map rendom_id to id should be used.
         # NOTE: instance.random_id is stable but is not persisted to the scene.
 
-        exportedGeometry = {} # id(obj.data) => list[instance.random_id]
-        exportedNodes    = {} # id(obj.data) => node_plugin_name
+        exportedGeometry = {} # obj.data.session_uid => name of the geometry exported for it
+        exportedNodes    = {} # (obj.data.session_uid, objTrackId) => node_plugin_name
+        exportedClipMeshes = {} # obj.data.session_uid => (geometry plugin of a mesh clipper or None, re-exported), see _exportClipperInstance()
 
-        exportedGeomHair = {} # mark fur objects that have been exported for
-
-        # Pair of nodePluginName, furTrackId, furName for fur objects that have been exported for each instance
-        exportedGeomHairNodes : dict[int, list[tuple[str, int, str]]] = {}
+        # nodePluginName, furTrackId, furName of the fur exported for each object, keyed as exportedNodes
+        exportedGeomHairNodes : dict[tuple[int, int], list[tuple[str, int, str]]] = {}
 
         # Tracks source light objects whose 'LightXxx' plugin we have ensured during this pass.
         # In 'instanced' LightMix mode the entries are (objTrackId, instancerTrackId) tuples, since a
@@ -621,7 +678,13 @@ class InstancerExporter(ExporterBase):
         useViewportVisibility = self.interactive or self.isProxyExport
 
         for inst, obj, instancer, objTrackId, instancerTrackId in self._iterInstances():
-            dataID = id(obj.data)
+            if onlyEnmeshSources and (instancerTrackId not in self._enmeshesBySource):
+                continue
+
+            dataID = obj.data.session_uid
+            # The Node carries the object's materials, which Object-linked slots make differ between
+            # objects sharing a mesh. GN-generated geometry reports the instancer as its object.
+            nodeKey = (dataID, objTrackId)
 
             instancedByParent[instancerTrackId].add(objTrackId)
 
@@ -640,32 +703,55 @@ class InstancerExporter(ExporterBase):
                     self._exportDecalInstance(inst, instancerTrackId)
                 continue
 
+            if (not self.isProxyExport) and self._isClipper(obj, objTrackId):
+                # Clippers are handled outside the GeomInstancer, see _exportClipperInstance().
+                if instanceChanged or instancerChanged:
+                    self._exportClipperInstance(inst, objTrackId, instancerTrackId, dataID, exportedClipMeshes,
+                                                useViewportVisibility)
+                continue
+
+            if self._isEnmesh(obj, objTrackId):
+                # An enmesh generates geometry in the space of its source object and is placed by a
+                # world-space gizmo, so instancing it would repeat the same result. Skip it here,
+                # otherwise the instancer would pick up its gizmo mesh as the instanced geometry.
+                continue
+
             if instanceChanged or instancerChanged:
                 if obj.type == 'LIGHT':
                     isSourceVisible = tools.isInstanceSourceVisible(self, inst.object, useViewportVisibility)
                     self._exportLightInstance(inst, exportedLights, instancerChanged, isSourceVisible)
                     continue
-                elif dataID not in exportedGeometry:
+                elif nodeKey not in exportedNodes:
                     geomNeedsExport = self._shouldExportGeometry(objTrackId, instancerTrackId)
-                    self._exportGeometryInstance(inst, obj, geomNeedsExport, exportedGeometry, exportedNodes)
+                    self._exportGeometryInstance(inst, obj, dataID, nodeKey, geomNeedsExport, exportedGeometry, exportedNodes)
+
+            enmeshes = self._enmeshesBySource.get(instancerTrackId)
+
+            isSourceVisible, instAttrs = False, None
+            if instancerChanged or enmeshes:
+                isSourceVisible = tools.isInstanceSourceVisible(self, inst.object, useViewportVisibility)
+                instAttrs = self._resolveInstanceAttrs(inst, instancerTrackId) if isSourceVisible else None
 
             if instancerChanged:
-                isSourceVisible = tools.isInstanceSourceVisible(self, inst.object, useViewportVisibility)
-                if isSourceVisible and (nodePluginName := exportedNodes.get(dataID)):
-                    self._addInstance(inst, nodePluginName, parentTrackId=instancerTrackId)
+                if isSourceVisible and (nodePluginName := exportedNodes.get(nodeKey)):
+                    self._addInstance(inst, nodePluginName, parentTrackId=instancerTrackId, instAttrs=instAttrs)
                 elif not isSourceVisible and not self.fullExport:
                     # Every instance sharing this data under this instancer may turn out hidden this
                     # pass; make sure the Instancer item still exists so export() rewrites its
                     # GeomInstancer (possibly empty) instead of leaving a stale instance list in place.
                     self._getInstancer(inst, parentTrackId=instancerTrackId)
 
+            if enmeshes and isSourceVisible:
+                self._addEnmeshInstance(inst, obj, enmeshes, dataID, nodeKey, instAttrs,
+                                        exportedGeometry, exportedNodes)
+
             # An updated fur gizmo already marked this instancer for rebuild in the prepass.
             isFurInstanceChanged = instancerChanged
 
             # Marking fur nodes to be added to instancer.
-            if isFurInstanceChanged and (dataID not in exportedGeomHair):
-                exportedGeomHairNodes[dataID] = self.geomExporter.furExporter.exportFursOfObject(obj, inst)
-                exportedGeomHair[dataID] = inst.random_id
+            if isFurInstanceChanged and (nodeKey not in exportedGeomHairNodes):
+                exportedGeomHairNodes[nodeKey] = self.geomExporter.furExporter.exportFursOfObject(
+                    obj, inst, exportedGeometry.get(dataID))
 
             # Adding fur nodes to instancer. Gated on isSourceVisible for the same reason as the
             # geometry/light branches above, since fur of a hidden-source instance must not render
@@ -676,12 +762,13 @@ class InstancerExporter(ExporterBase):
             # GeomInstancer bucket (keyed by furTrackId, not instancerTrackId), so the hidden case
             # needs its own _getInstancer()-alone fallback to keep that bucket from going stale
             # when every instance under it turns hidden.
-            if isFurInstanceChanged and (nodePluginNames := exportedGeomHairNodes.get(dataID)):
+            if isFurInstanceChanged and (nodePluginNames := exportedGeomHairNodes.get(nodeKey)):
                 for nodePluginName, furTrackId, furName in nodePluginNames:
                     instancerName = f"instancer@{getGeomHairPluginName(furName, Names.object(instancer))}"
                     isFurVisible = isSourceVisible and (furTrackId in self.visibleObjects)
                     if isFurVisible:
-                        self._addInstance(inst, nodePluginName, furTrackId, instancerName, parentTrackId=instancerTrackId)
+                        self._addInstance(inst, nodePluginName, furTrackId, instancerName, parentTrackId=instancerTrackId,
+                                          instAttrs=instAttrs)
                     elif not self.fullExport:
                         self._getInstancer(inst, furTrackId, instancerName, parentTrackId=instancerTrackId)
 
@@ -707,7 +794,8 @@ class InstancerExporter(ExporterBase):
                     or (objTrackId in self.objectsWithUpdatedVisibility) \
                     or (objTrackId in self.dgUpdates['geometry']) \
                     or (instancerTrackId in self.dgUpdates['geometry']) \
-                    or (objTrackId in self.dgUpdates['objTree'])
+                    or (objTrackId in self.dgUpdates['objTree']) \
+                    or (objTrackId in self.dgUpdates['animated'])
 
         self._instanceChanges[(objTrackId, instancerTrackId)] = changed
         return changed
@@ -752,6 +840,20 @@ class InstancerExporter(ExporterBase):
         return result
 
 
+    def _isClipper(self, obj: bpy.types.Object, objTrackId: int):
+        # The answer depends only on the instanced object, so ask once rather than per instance.
+        if (result := self._clipperCache.get(objTrackId)) is None:
+            result = self._clipperCache[objTrackId] = tools.isObjectClipper(obj)
+        return result
+
+
+    def _isEnmesh(self, obj: bpy.types.Object, objTrackId: int):
+        # Cached for the same reason as _isClipper().
+        if (result := self._enmeshCache.get(objTrackId)) is None:
+            result = self._enmeshCache[objTrackId] = tools.isObjectVRayEnmesh(obj)
+        return result
+
+
     def _hasRecreatedMaterial(self, objTrackId: int, obj: bpy.types.Object):
         if (result := self._recreatedMaterialCache.get(objTrackId)) is not None:
             return result
@@ -763,7 +865,7 @@ class InstancerExporter(ExporterBase):
     def _clearVanishedInstancers(self, membership: dict):
         """ Rewrite as empty the 'GeomInstancer' plugins of the instancers which produced
             instances during the previous pass but none during this one, while remaining
-            visible themselves.
+            visible themselves. Their per-instance decals and clippers are removed.
 
             For some dupli types Blender drops the instances from the depsgraph altogether once
             the instanced object is hidden, instead of yielding them for us to filter out -
@@ -802,38 +904,48 @@ class InstancerExporter(ExporterBase):
 
             # The same test pruneInstances() applies, so the two cannot disagree about which of
             # them owns this instancer.
-            isInstancerShown = instancerObj.visible_get() if self.interactive else not instancerObj.hide_render
+            isInstancerShown = tools.visibleGet(self, instancerObj) if self.interactive else not instancerObj.hide_render
             if not isInstancerShown:
                 continue
 
-            for pluginName in self.instTracker.getPlugins(instancerTrackId):
+            for pluginName in list(self.instTracker.getPlugins(instancerTrackId)):
                 # The 'GeomInstancer' itself, not the 'node@instancer@...' wrapper around it.
                 if pluginName.startswith('instancer@'):
                     plugin_utils.createPlugin(self, pluginName, 'GeomInstancer')
                     vray.exportInstancer(self.renderer, InstancerData.empty(pluginName))
                     emptied.add(instancerTrackId)
+                elif _isInstancePlugin(pluginName):
+                    # A decal or clipper of a vanished instance, see _removeStaleInstancePlugins()
+                    vray.pluginRemove(self.renderer, pluginName)
+                    self.instTracker.forgetPlugin(instancerTrackId, pluginName)
+                    emptied.add(instancerTrackId)
 
         return emptied
 
 
-    def _disableStaleDecals(self, instancersToRebuild: set):
-        """ Disable the per-instance decals which this pass did not re-export.
+    def _removeStaleInstancePlugins(self, instancersToRebuild: set):
+        """ Remove the per-instance decals, clippers and clip mesh Nodes which this pass did not
+            re-export.
 
             Instanced geometry that goes out of date is harmless - the source 'Node' plugins are
-            exported invisible and simply stop being referenced by the 'GeomInstancer'. A decal has
-            no such wrapper, it is a scene level plugin which keeps projecting until it is disabled.
-            Pointing 'instance_collection' at another collection is the typical case: the decals of
-            the previous collection are left behind with no instance to match them.
+            exported invisible and simply stop being referenced by the 'GeomInstancer'. A decal or
+            a clipper has no such wrapper, it is a scene level plugin which keeps affecting the render
+            until it is gone. Pointing 'instance_collection' at another collection is the typical
+            case: the plugins of the previous collection are left behind with no instance to match them.
+
+            Removed rather than disabled, because pruneInstances() re-enables every plugin still
+            tracked under a shown instancer on each update.
 
             Only instancers which were rebuilt during this pass are considered, otherwise the still
-            valid decals of the untouched ones would be disabled as well.
+            valid plugins of the untouched ones would be removed as well.
         """
         for instancerTrackId in instancersToRebuild:
-            live = self._exportedDecals.get(instancerTrackId, set())
+            live = self._exportedInstancePlugins.get(instancerTrackId, set())
 
-            for pluginName in self.instTracker.getPlugins(instancerTrackId):
-                if isPluginVRayDecal(pluginName) and (pluginName not in live):
-                    vray.pluginUpdateInt(self.renderer, pluginName, 'enabled', False)
+            for pluginName in list(self.instTracker.getPlugins(instancerTrackId)):
+                if _isInstancePlugin(pluginName) and (pluginName not in live):
+                    vray.pluginRemove(self.renderer, pluginName)
+                    self.instTracker.forgetPlugin(instancerTrackId, pluginName)
 
 
     def _exportDecalInstance(self, inst: bpy.types.DepsgraphObjectInstance, instancerTrackId: int):
@@ -846,15 +958,251 @@ class InstancerExporter(ExporterBase):
         """
         obj = inst.object
         instancerObj = inst.parent.original
-        isVisible = instancerObj.visible_get() if self.interactive else not instancerObj.hide_render
+        isVisible = tools.visibleGet(self, instancerObj) if self.interactive else not instancerObj.hide_render
 
         with self.objectContext.push(obj):
             pluginName = self.geomExporter.exportVRayDecal(obj, isVisible, inst)
 
-        # Owned by the instancer as well, so that the per-instance decals are removed
-        # together with it.
-        self.instTracker.trackPlugin(instancerTrackId, pluginName)
-        self._exportedDecals[instancerTrackId].add(pluginName)
+        self._trackInstancePlugins(instancerTrackId, [pluginName])
+
+
+    def _exportClipperInstance(self, inst: bpy.types.DepsgraphObjectInstance, objTrackId: int,
+                               instancerTrackId: int, dataID: int, exportedClipMeshes: dict,
+                               useViewportVisibility: bool):
+        """ Export a dedicated 'VRayClipper' plugin for a single instance of a clipper object.
+
+            A clipper is a scene level plugin, so like a decal it gets one plugin per instance, placed
+            at the instance's world transform. Neither can a mesh clipper's clip mesh go into the
+            GeomInstancer, where it would render as plain geometry, so a mesh clipper instance gets its
+            own Node for it as well.
+        """
+        obj = inst.object
+
+        if not tools.isInstanceSourceVisible(self, obj, useViewportVisibility):
+            # Hiding the source rebuilds the instancer, which removes the clipper not exported here.
+            return
+
+        instancerObj = inst.parent.original
+        isVisible = tools.visibleGet(self, instancerObj) if self.interactive else not instancerObj.hide_render
+
+        with self.objectContext.push(obj):
+            clipMeshNodeName = None
+            clipMeshUpdated = False
+            if obj.vray.VRayClipper.use_obj_mesh:
+                # The instances of one data block share its mesh, as in the GeomInstancer.
+                if dataID in exportedClipMeshes:
+                    # None is cached too, so that a missing mesh is not looked for again per instance.
+                    clipMeshGeom, clipMeshUpdated = exportedClipMeshes[dataID]
+                else:
+                    clipMeshGeom, clipMeshUpdated = self._exportClipMesh(inst, objTrackId, instancerTrackId)
+                    exportedClipMeshes[dataID] = (clipMeshGeom, clipMeshUpdated)
+
+                if clipMeshGeom is None:
+                    return
+
+                # Without 'instance', which would leave the transform to the GeomInstancer. Named after
+                # the clipper ('node@clipper@...'), because Names.object(obj, inst) is also the name of
+                # the Node this instance gets as plain geometry once it stops being a clipper.
+                nodePlugin = exportNodePlugin(self, obj, clipMeshGeom, tools.getVRayClipperPluginName(obj, inst),
+                                              self.objTracker, tmOverride=inst.matrix_world, visible=isVisible)
+                clipMeshNodeName = nodePlugin.name
+
+                # Owned by the instancer. Left with the source object, syncObjVisibility() would tie it
+                # to the source's visibility, which instances do not follow.
+                self.objTracker.forgetPlugin(objTrackId, clipMeshNodeName)
+
+            clipperName = self.geomExporter.exportClipper(obj, inst, clipMeshNodeName, isVisible, clipMeshUpdated)
+
+        self._trackInstancePlugins(instancerTrackId, [n for n in (clipperName, clipMeshNodeName) if n is not None])
+
+
+    def _exportClipMesh(self, inst: bpy.types.DepsgraphObjectInstance, objTrackId: int,
+                        instancerTrackId: int) -> tuple[AttrPlugin | None, bool]:
+        """ Export the mesh of a mesh clipper instance, without a Node.
+
+            Returns its geometry plugin, or None when there is no mesh, and whether the mesh was
+            re-exported.
+        """
+        obj = inst.object
+        meshDataName = Names.objectData(obj, inst)
+        objDataTracker = self.persistedState.objDataTracker
+
+        shouldExportGeometry = self._shouldExportGeometry(objTrackId, instancerTrackId)
+        exported = self._instanceGeometryNeedsExport(inst, obj, shouldExportGeometry)
+        if exported:
+            geomPlugin = self.geomExporter.exportMesh(obj, inst, meshDataName, asyncExport=False)
+            self._clearTempMeshes()
+        elif objDataTracker.dataExported(meshDataName):
+            geomPlugin = AttrPlugin(objDataTracker.getPluginName(meshDataName))
+        else:
+            geomPlugin = None
+
+        if (geomPlugin is None) or geomPlugin.isEmpty():
+            return None, False
+
+        self.objTracker.trackPlugin(objTrackId, geomPlugin.name, True)
+        return geomPlugin, exported
+
+
+    def _trackInstancePlugins(self, instancerTrackId: int, pluginNames: list[str]):
+        # Owned by the instancer, so that the per-instance plugins are removed together with it.
+        for pluginName in pluginNames:
+            self.instTracker.trackPlugin(instancerTrackId, pluginName)
+        self._exportedInstancePlugins[instancerTrackId].update(pluginNames)
+
+
+    def _collectEnmeshesToRetile(self):
+        """ Return the track ids of the enmeshes which have to be tiled over the instances of their
+            source object again for a reason the instancer change predicates do not see:
+              - the enmesh was re-exported, which includes its source being shown or hidden, see
+                enmesh_export.enmeshNeedsUpdate();
+              - an instanced mesh changed - the source's GeomInstancer only references its Node,
+                but a GeomEnmesh has to tile over the new mesh.
+        """
+        state = self.persistedState
+        sourceByEnmesh = state.instancingEnmeshSources
+
+        # An enmesh which stopped instancing has been cleaned up by the object pass already.
+        state.requestedEnmeshRetiles.intersection_update(sourceByEnmesh)
+
+        geomUpdates = self.dgUpdates['geometry']
+        changedSources = {s for s in set(sourceByEnmesh.values())
+                          if state.instancedObjectsByParent.get(s, set()) & geomUpdates}
+
+        return state.requestedEnmeshRetiles | {e for e, s in sourceByEnmesh.items() if s in changedSources}
+
+
+    def _retileEnmeshes(self):
+        """ Tile the enmeshes of self._enmeshesToRetile over the instances of their sources again,
+            when nothing else changed. No GeomInstancer is rebuilt, so the rebuild prepass is skipped
+            and the walk skips the instances of the other instancers.
+        """
+        self._enmeshesBySource = self._collectEnmeshesBySource(set(), self._enmeshesToRetile)
+
+        if self._enmeshesBySource:
+            self._walkAndExportInstances(set(), onlyEnmeshSources=True)
+            self._exportEnmeshInstancers()
+
+        self.persistedState.requestedEnmeshRetiles.clear()
+
+
+    def _collectEnmeshesBySource(self, rebuiltSources: set, enmeshes: set):
+        """ Map the track id of each source object to its enmesh objects to rebuild: those in
+            'enmeshes', and all enmeshes of the sources in 'rebuiltSources'. A hidden enmesh is not
+            in the depsgraph - it is rebuilt when shown again, because the object pass re-exports
+            it then.
+        """
+        wanted = {e: s for e, s in self.persistedState.instancingEnmeshSources.items()
+                  if (e in enmeshes) or (s in rebuiltSources)}
+        if not wanted:
+            return {}
+
+        enmeshesBySource = defaultdict(list)
+        for obj in self.dg.objects:
+            if (sourceTrackId := wanted.get(getObjTrackId(obj))) is not None:
+                enmeshesBySource[sourceTrackId].append(obj)
+
+        return enmeshesBySource
+
+
+    def _getEnmeshSourceGeom(self, inst: bpy.types.DepsgraphObjectInstance, obj: bpy.types.Object, dataID: int,
+                             nodeKey: tuple[int, int], exportedGeometry: dict, exportedNodes: dict):
+        """ Return the base geometry plugin of instanced mesh 'dataID' for the enmeshes to tile over,
+            or None if the instanced object exports no mesh of its own.
+
+            The walk exports that plugin only for the instancers it rebuilds, and re-tiling an enmesh
+            does not rebuild its source. So take the one exported this pass or by the scene pass, else
+            the one an earlier pass exported, and export it only if none exists.
+        """
+        if dataID in self._enmeshSourceGeoms:
+            return self._enmeshSourceGeoms[dataID]
+
+        objDataTracker = self.persistedState.objDataTracker
+        geomName = None
+        if tools.isEnmeshSurfaceObject(obj):
+            # An instance sharing the scene's mesh no longer tracks a mesh of its own.
+            dataName = exportedGeometry.get(dataID) or self._sceneDataName(obj, dataID)
+            if dataName is None:
+                dataName = Names.objectData(obj, inst)
+                if not objDataTracker.dataExported(dataName):
+                    self._exportGeometryInstance(inst, obj, dataID, nodeKey, False, exportedGeometry, exportedNodes)
+                    dataName = exportedGeometry.get(dataID)
+
+            # A mesh without faces exports no geometry plugin, and a GeomEnmesh linked to a missing
+            # one keeps tiling over its previous source_mesh. A proxy's plugin is not named after its
+            # data, so ask the tracker for it.
+            if dataName is not None:
+                geomName = objDataTracker.getPluginName(dataName)
+
+        self._enmeshSourceGeoms[dataID] = geomName
+        return geomName
+
+
+    def _addEnmeshInstance(self, inst: bpy.types.DepsgraphObjectInstance, obj: bpy.types.Object, enmeshes: list,
+                           dataID: int, nodeKey: tuple[int, int], instAttrs: dict | None,
+                           exportedGeometry: dict, exportedNodes: dict):
+        """ Tile 'enmeshes' over one visible instance of their source object.
+
+            The tiled geometry lives in the space of the mesh it tiles over, so one GeomEnmesh per
+            instanced mesh is enough. Each enmesh gets its own GeomInstancer, placing that geometry
+            at every instance of the mesh like the source's GeomInstancer places the mesh itself.
+        """
+        sourceGeomName = self._getEnmeshSourceGeom(inst, obj, dataID, nodeKey, exportedGeometry, exportedNodes)
+        if sourceGeomName is None:
+            return
+
+        for enmeshObj in enmeshes:
+            enmeshTrackId = getObjTrackId(enmeshObj)
+
+            if (prototype := self._enmeshPrototypes.get((enmeshTrackId, dataID))) is None:
+                if (refNodes := self._enmeshRefNodes.get(enmeshTrackId)) is None:
+                    refNodes = self._enmeshRefNodes[enmeshTrackId] = \
+                        enmesh_export.getEnmeshRefNodes(self.geomExporter, enmeshObj)
+
+                with self.objectContext.push(enmeshObj):
+                    prototype = enmesh_export.exportEnmeshPrototype(self.geomExporter, enmeshObj, inst, sourceGeomName,
+                                                                    refNodes)
+                self._enmeshPrototypes[(enmeshTrackId, dataID)] = prototype
+
+            if (instancer := self._enmeshInstancers.get(enmeshTrackId)) is None:
+                instancer = self._enmeshInstancers[enmeshTrackId] = Instancer(inst, getVRayEnmeshInstancerName(enmeshObj))
+
+            instancer.append(inst.persistent_id, inst.matrix_world, prototype[1], instAttrs)
+
+
+    def _exportEnmeshInstancers(self):
+        """ Export the GeomInstancers filled by _addEnmeshInstance(), and remove the plugins of the
+            enmeshes being rebuilt which no longer tile over anything.
+        """
+        for enmeshes in self._enmeshesBySource.values():
+            for enmeshObj in enmeshes:
+                enmeshTrackId = getObjTrackId(enmeshObj)
+
+                if (instancer := self._enmeshInstancers.get(enmeshTrackId)) is None:
+                    # The source instances no mesh any more, e.g. because it was hidden. Unlike the
+                    # mesh of a hidden source, which is still exported for the enmesh, the instances
+                    # of a hidden instancer are not in the depsgraph at all - the same holds for fur.
+                    enmesh_export.removeEnmeshInstancing(self.geomExporter, enmeshObj)
+                    continue
+
+                plugin_utils.createPlugin(self, instancer.name, 'GeomInstancer')
+                vray.exportInstancer(self.renderer, instancer.toData())
+                self.objTracker.trackPlugin(enmeshTrackId, instancer.name)
+
+                # Tracked under the enmesh, so it is shown and hidden along with the enmesh object.
+                nodePlugin = exportNodePlugin(self, enmeshObj, AttrPlugin(instancer.name), instancer.name,
+                                              self.objTracker, isInstancer=True,
+                                              visible=(enmeshTrackId in self.visibleObjects))
+
+                live = {instancer.name, nodePlugin.name}
+                for (trackId, _), names in self._enmeshPrototypes.items():
+                    if trackId == enmeshTrackId:
+                        live.update(names)
+
+                # The meshes the source stopped instancing.
+                enmesh_export.removeEnmeshInstancing(self.geomExporter, enmeshObj, keep=live)
+
+                TestBreak.check(self)
 
 
     def _useInstancedLightMix(self):
@@ -913,7 +1261,7 @@ class InstancerExporter(ExporterBase):
             # must agree on "visible": an instancing source is normally hidden by EXCLUDING its
             # collection, which hide_render does not reflect but the depsgraph does.
             if self.interactive:
-                originalIsVisible = obj.original.visible_get()
+                originalIsVisible = tools.visibleGet(self, obj.original)
             else:
                 originalIsVisible = (not obj.original.hide_render) \
                                     and (obj.original.name in self.dg.objects)
@@ -929,7 +1277,8 @@ class InstancerExporter(ExporterBase):
                     # Disable the light plugin, so that the original light is not visible in the render result.
                     vray.pluginUpdateInt(self.renderer, pluginName, 'enabled', False)
                 
-                if useLightMix: # Export the LightSelect render channel for the instancer object.
+                # Export the LightSelect render channel for the instancer object.
+                if useLightMix and (instancerObj.original not in self.noLightMixObjects):
                     self.lightExporter.exportLightSelectChannel(instancerObj.name, pluginNames, obj.name)
 
             exportedLights.add(exportedLightKey)
@@ -993,10 +1342,11 @@ class InstancerExporter(ExporterBase):
                 if pluginName in allDerivedNodes:
                     continue
 
-                if pluginName.startswith('node@instancer@'):
+                if pluginName.startswith('node@instancer@') or tools.isPluginClipMeshNode(pluginName):
                     vray.pluginUpdateInt(exporterCtx.renderer, pluginName, 'visible', show)
-                elif isPluginVRayDecal(pluginName):
-                    # Decals instanced by this object are separate plugins, not instancer sources.
+                elif isPluginVRayDecal(pluginName) or tools.isPluginVRayClipper(pluginName):
+                    # Decals and clippers instanced by this object are separate plugins, not
+                    # instancer sources.
                     vray.pluginUpdateInt(exporterCtx.renderer, pluginName, 'enabled', show)
 
         instancers = [o for o in exporterCtx.sceneObjects if (o.is_instancer or o.vray.isVRayFur)]
@@ -1004,7 +1354,7 @@ class InstancerExporter(ExporterBase):
         instancerVisibility = {}
 
         for instancer in instancers:
-            show = instancer.visible_get() if exporterCtx.interactive else not instancer.hide_render
+            show = tools.visibleGet(exporterCtx, instancer) if exporterCtx.interactive else not instancer.hide_render
             showInstancer(getObjTrackId(instancer), show)
             instancerVisibility[getObjTrackId(instancer)] = show
 
@@ -1033,6 +1383,14 @@ class InstancerExporter(ExporterBase):
         liveTrackIds = {getObjTrackId(o) for o in exporterCtx.sceneObjects}
         for driverTrackId in [t for t in derivedInstancerNodes if t not in liveTrackIds]:
             del derivedInstancerNodes[driverTrackId]
+
+
+def _isInstancePlugin(pluginName: str):
+    """ True for the per-instance plugins exported outside the 'GeomInstancer' - decals, clippers
+        and the clip mesh Nodes of mesh clippers.
+    """
+    return isPluginVRayDecal(pluginName) or tools.isPluginVRayClipper(pluginName) \
+        or tools.isPluginClipMeshNode(pluginName)
 
 
 def run(ctx: ExporterContext, geomExporter, lightExporter):

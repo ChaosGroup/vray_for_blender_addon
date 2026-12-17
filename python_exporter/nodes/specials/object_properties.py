@@ -89,6 +89,7 @@ class VRayObjectSurfaceProps(VRayObjectProps):
         "gi_quality_multiplier",
         "receive_caustics",
         "gi_surface_id",
+        "sss_surface_id",
         "generate_render_elements"
     )
     pluginWidgetIdx = "surface properties"

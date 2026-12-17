@@ -222,7 +222,7 @@ def selectMaterialUsers(context, mtl) -> bool:
 
 class VRAY_OT_lister_select_material_users(ListerOperatorBase):
     bl_idname = "vray.lister_select_material_users"
-    bl_label = "Select Users"
+    bl_label = "Select Objects Using Material"
     bl_description = "Select the objects that use this material"
     bl_options = {'UNDO'}
 
@@ -353,6 +353,27 @@ class VRAY_OT_lister_solo(ListerOperatorBase):
         return {'FINISHED'}
 
 
+def _copyProps(src, dst, nested: bool):
+    """ Copy every editable property, not just visible columns: type-dispatched columns
+        (Intensity / Focal Length) have no single 'attr' and would be missed. With 'nested',
+        also recurse into sub-propgroups and skip hidden props (internal ids / namespaces). """
+    for p in src.bl_rna.properties:
+        attr = p.identifier
+        if attr == 'rna_type' or attr not in dst.bl_rna.properties or (nested and p.is_hidden):
+            continue
+        if p.type == 'POINTER':
+            # ID pointers are references to other datablocks, not settings
+            if nested and isinstance(value := getattr(src, attr), bpy.types.PropertyGroup):
+                _copyProps(value, getattr(dst, attr), nested)
+            continue
+        if p.is_readonly:
+            continue
+        try:
+            setattr(dst, attr, getattr(src, attr))
+        except Exception:
+            pass
+
+
 class VRAY_OT_lister_copy_to_selected(ListerOperatorBase):
     bl_idname = "vray.lister_copy_to_selected"
     bl_label = "Copy to Selected"
@@ -386,11 +407,6 @@ class VRAY_OT_lister_copy_to_selected(ListerOperatorBase):
         if srcPropGroup is None:
             return {'CANCELLED'}
 
-        # Copy every editable property, not just visible columns: type-dispatched
-        # columns (Intensity / Focal Length) have no single 'attr' and would be missed
-        attrs = [p.identifier for p in srcPropGroup.bl_rna.properties
-                 if p.identifier != 'rna_type' and not p.is_readonly and p.type != 'POINTER']
-
         copied = 0
         for entity in selected:
             if entity == active or category.groupKey(entity) != srcKey:
@@ -398,12 +414,7 @@ class VRAY_OT_lister_copy_to_selected(ListerOperatorBase):
             dstPropGroup = category.getPropGroup(entity)
             if dstPropGroup is None:
                 continue
-            for attr in attrs:
-                if attr in dstPropGroup.bl_rna.properties:
-                    try:
-                        setattr(dstPropGroup, attr, getattr(srcPropGroup, attr))
-                    except Exception:
-                        pass
+            _copyProps(srcPropGroup, dstPropGroup, category.copyNested)
             copied += 1
 
         self.report({'INFO'}, f"Copied '{active.name}' to {copied} object(s)")
@@ -577,7 +588,8 @@ class VRAY_OT_lister_render_camera(ListerOperatorBase):
         context.scene.camera = obj
         core.tagListerRedraw(context)
         try:
-            bpy.ops.render.render('INVOKE_DEFAULT')
+            # The V-Ray render operator, like F12: render.render would repeat the last job's type.
+            bpy.ops.vray.render('INVOKE_DEFAULT', forceMode='FRAME')
         except Exception as ex:
             self.report({'WARNING'}, f"Could not start render: {ex}")
         return {'FINISHED'}

@@ -25,6 +25,7 @@ def _getRegPackages():
     from vray_blender.ui import ui_operators
     from vray_blender.ui import node_slots
     from vray_blender.ui import node_nav
+    from vray_blender.ui import attribute_picker
     from vray_blender.ui import properties_data_fur
     from vray_blender.ui import properties_data_geometry
     from vray_blender.ui import properties_data_camera
@@ -51,6 +52,7 @@ def _getRegPackages():
         ui_operators,
         node_slots,
         node_nav,
+        attribute_picker,
         properties_data_fur,
         properties_data_geometry,
         properties_data_camera,
@@ -75,36 +77,31 @@ def _getRegPackages():
 def register():
     # draw_callbacks can't be imported when using blender's background mode because of the blender gpu api limitations
     import bpy
-    if bpy.app.background == False:
-        from vray_blender.ui import draw_callbacks
 
     for p in _getRegPackages():
         p.register()
 
     if bpy.app.background == False:
+        from vray_blender.ui import draw_callbacks
         draw_callbacks.register()
 
     from vray_blender.ui import classes
     for panel in _get_physics_panels():
-        for vrayEngine in classes.VRayEngines:
-            panel.COMPAT_ENGINES.add(vrayEngine)
+        panel.COMPAT_ENGINES.add(classes.VRAY_RENDER_ENGINE)
 
 
 def unregister():
 
     # draw_callbacks can't be imported when using blender's background mode because of the blender gpu api limitations
     import bpy
-    if bpy.app.background == False:
-        from vray_blender.ui import draw_callbacks
 
     for p in reversed(_getRegPackages()):
         p.unregister()
 
     if bpy.app.background == False:
+        from vray_blender.ui import draw_callbacks
         draw_callbacks.unregister()
 
     from vray_blender.ui import classes
     for panel in _get_physics_panels():
-        for vrayEngine in classes.VRayEngines:
-            if vrayEngine in panel.COMPAT_ENGINES:
-                panel.COMPAT_ENGINES.remove(vrayEngine)
+        panel.COMPAT_ENGINES.discard(classes.VRAY_RENDER_ENGINE)

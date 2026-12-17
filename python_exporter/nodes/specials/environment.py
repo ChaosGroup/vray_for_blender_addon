@@ -5,7 +5,7 @@
 
 import bpy
 
-from vray_blender.lib.sys_utils import isGPUEngine
+from vray_blender.lib.engine_utils import isGPUEngine
 from vray_blender.lib.mixin import VRayNodeBase
 from vray_blender.nodes.nodes import updateNodeMutedState
 from vray_blender.nodes.sockets import RGBA_SOCKET_COLOR, addInput, addOutput, VRayValueSocket
@@ -129,6 +129,24 @@ class VRaySocketEnvironment(VRaySocketEnvironmentOverride):
     bl_label  = 'Environment override socket'
 
 
+class VRaySocketEnvironmentGI(VRaySocketEnvironmentOverride):
+    """ The GI override socket. A separate class only so that its value has the GI default color. """
+    bl_idname = 'VRaySocketEnvironmentGI'
+    bl_label  = 'Environment override socket'
+
+    value: bpy.props.FloatVectorProperty(
+        name = "Color",
+        description = "Color",
+        subtype = 'COLOR',
+        min = 0.0,
+        max = 1.0,
+        soft_min = 0.0,
+        soft_max = 1.0,
+        default = (0.8, 0.9, 1.0),
+        update = selectedObjectTagUpdate
+    )
+
+
 class VRayNodeEnvironment(VRayNodeBase):
     bl_idname = 'VRayNodeEnvironment'
     bl_label  = 'V-Ray Environment'
@@ -159,7 +177,7 @@ class VRayNodeEnvironment(VRayNodeBase):
         secondaryMatteColorDefault = getPluginAttr(plugin, 'secondary_matte_tex')['default'][:3]
 
         addInput(self, 'VRaySocketEnvironment', "Background", 'bg_tex', "SettingsEnvironment").setValue(bgColorDefault)
-        addInput(self, 'VRaySocketEnvironmentOverride', "GI", 'gi_tex', "SettingsEnvironment").setValue(giColorDefault)
+        addInput(self, 'VRaySocketEnvironmentGI', "GI", 'gi_tex', "SettingsEnvironment").setValue(giColorDefault)
         addInput(self, 'VRaySocketEnvironmentOverride', "Reflection", 'reflect_tex', "SettingsEnvironment").setValue(reflectColorDefault)
         addInput(self, 'VRaySocketEnvironmentOverride', "Refraction", 'refract_tex', "SettingsEnvironment").setValue(refractColorDefault)
         addInput(self, 'VRaySocketEnvironmentOverride', "Secondary Matte", 'secondary_matte_tex', "SettingsEnvironment").setValue(secondaryMatteColorDefault)
@@ -186,7 +204,10 @@ class VRayNodeEnvironment(VRayNodeBase):
 
 def getRegClasses():
     return (
+        # VRaySocketEnvironmentGI must come before VRaySocketEnvironmentOverride. Registered after
+        # it, the existing VRaySocketEnvironmentOverride sockets lose their Python methods.
         VRaySocketEnvironment,
+        VRaySocketEnvironmentGI,
         VRaySocketEnvironmentOverride,
         VRayNodeWorldOutput,
         VRayNodeEnvironment,

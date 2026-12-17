@@ -7,6 +7,7 @@ import random
 import bpy
 import mathutils
 from vray_blender.lib import plugin_utils
+from vray_blender.lib.defs import PREDEFINED_USER_ATTRS, USER_ATTR_OBJECT_COLOR
 from vray_blender.lib.mixin import VRayOperatorBase
 
 plugin_utils.loadPluginOnModule(globals(), __name__)
@@ -16,6 +17,12 @@ TYPE = 'OBJECT'
 ID   = 'Node'
 NAME = 'Node'
 DESC = "Node settings"
+
+
+def _getPredefinedUserAttrValue(obj: bpy.types.Object, name: str) -> str:
+    if name == USER_ATTR_OBJECT_COLOR:
+        return f"{obj.color[0]},{obj.color[1]},{obj.color[2]}"
+    return str(obj.color[3])  # USER_ATTR_OBJECT_ALPHA
 
 
 gUserAttributeTypeToValue = {
@@ -176,12 +183,20 @@ class VRayUserAttributes(bpy.types.PropertyGroup):
     user_attributes_int_rnd_max: bpy.props.IntProperty(name="Max", default=100)
 
 
-    def getAsString(self):
+    def getAsString(self, referencedNames: set = frozenset(), skippedNames: set = frozenset()):
+        """ 'referencedNames' are the user attribute names the scene reads. The predefined attributes among
+            them are added, unless the object sets them itself. 'skippedNames' are left out.
+        """
         items = []
 
         for item in self.user_attributes:
-            if itemStr := item.asString():
+            if (item.name not in skippedNames) and (itemStr := item.asString()):
                 items.append(itemStr)
+
+        if predefined := (PREDEFINED_USER_ATTRS & referencedNames) - skippedNames:
+            obj = self.id_data
+            for name in predefined.difference(item.name for item in self.user_attributes if item.use):
+                items.append(f"{name}={_getPredefinedUserAttrValue(obj, name)}")
 
         return ";".join(items)
 

@@ -1,6 +1,6 @@
 
 {
-    "Desciption" : "TexParticleSampler",
+    "Description" : "TexParticleSampler",
     "ID" : "TexParticleSampler",
     "Name" : "Particle Sampler",
     "Parameters" : 

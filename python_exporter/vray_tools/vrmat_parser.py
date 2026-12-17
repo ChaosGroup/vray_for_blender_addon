@@ -16,7 +16,7 @@ def _parseTree(filePath):
     tree = None
     try:
         tree = ElementTree.parse(filePath)
-    except:
+    except Exception:
         pass
     return tree
 
@@ -158,17 +158,17 @@ def parseVrmat(filePath):
                         attrValue = _getTransformValue(rawValue)
 
                     case 'matrix':
-                        # From the plugins that have properties of type 'Matrix' we only suppport UVWGenEnvironment
-                        # However, the V-Ray UVW Mapping => Environment node does not expose the 'uvw_matrix'
-                        # socket. If the matrix is not identity, log an error.
-                        matrixValue = array(_getMatrixValue(rawValue))
-                        if not allclose(Matrix.Identity(3), matrixValue):
-                            assert vrayPluginID == 'UVWGenEnvironment', f"Parameter of type 'Matrix' in an unsupported plugin: {vrayPluginID}"
-                            assetName = Path(filePath).stem
-                            debug.printError(f"The Cosmos asset being imported ({assetName}) has a UVWGenEnvironment node with its 'uvw_matrix' property" + \
-                                            " not set to identity. This property is currently unsipported. Please contact the V-Ray for Blender developers.")
+                        # The rows are the columns of the V-Ray matrix, e.g. the gizmo of a GeomEnmesh.
+                        attrValue = _getMatrixValue(rawValue)
 
-                        continue
+                        # The V-Ray UVW Mapping => Environment node does not expose the 'uvw_matrix'
+                        # socket. If the matrix is not identity, log an error.
+                        if vrayPluginID == 'UVWGenEnvironment':
+                            if not allclose(Matrix.Identity(3), array(attrValue)):
+                                assetName = Path(filePath).stem
+                                debug.printError(f"The Cosmos asset being imported ({assetName}) has a UVWGenEnvironment node with its 'uvw_matrix' property" + \
+                                                " not set to identity. This property is currently unsipported. Please contact the V-Ray for Blender developers.")
+                            continue
 
                     case _:
                         debug.printWarning(f"Unsupported data type: {attrName}, {attrType}")

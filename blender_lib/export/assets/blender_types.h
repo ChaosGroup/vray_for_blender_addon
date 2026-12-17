@@ -92,12 +92,7 @@ struct RenderPass {
 	int channels;
 	char name[64];   /* amount defined in IMB_openexr.h */
 
-	// Note: The size of chan_id differs between Blender versions.
-#if BLENDER_VERSION >= 500
 	char chan_id[24]; /* amount defined in IMB_openexr.h*/
-#else
-	char chan_id[8];  /* amount defined in IMB_openexr.h*/
-#endif ///< Blender >= 5.0
 
 	/* Image buffer which contains data of this pass.
 	 *
@@ -115,6 +110,24 @@ struct RenderPass {
 	int view_id;       /* quick lookup */
 
 	char _pad0[4];
+};
+
+
+// Copied from blender/source/blender/render/RE_engine.h, only the flag we set
+enum RenderEngineFlag {
+	RE_ENGINE_DO_DRAW = (1 << 2),
+};
+
+
+// This structure is copied from blender/source/blender/render/RE_engine.h
+// but is TRUNCATED to include only the fields that we are accessing
+struct RenderEngine {
+	struct RenderEngineType* type;
+	void* py_instance;
+
+	int flag;
+
+	// TRUNCATED HERE
 };
 
 
@@ -143,6 +156,16 @@ typedef struct ParticleCacheKey {
   float time;
   int segments;
 } ParticleCacheKey;
+
+// This structure is copied from blender/source/blender/makesdna/DNA_packedFile_types.h
+// but is TRUNCATED to include only the fields that we are accessing
+struct PackedFile {
+	int size;
+	int seek;
+	const void *data;
+
+	// TRUNCATED HERE
+};
 
 struct ListBase {
 	void *first, *last;

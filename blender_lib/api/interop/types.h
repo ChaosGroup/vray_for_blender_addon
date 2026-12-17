@@ -6,6 +6,8 @@
 
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/vector.h>
+#include <array>
+#include <cmath>
 #include <memory>
 #include <span>
 #include <string>
@@ -41,7 +43,7 @@ struct ExporterSettings
 	PROPERTY(int, profilerMaxDepth        , 1)		// RayProfilerSettings::maxDepth
 	PROPERTY(std::string, profilerOutputDirectory, "")	// RayProfilerSettings::outputDirectory
 	PROPERTY(std::string, profilerSceneName      , "")	// RayProfilerSettings::sceneName
-	void setDRHosts(nb::object hosts);
+	void setDRHosts(StrList hosts);
 };
 
 
@@ -62,6 +64,7 @@ struct ZmqServerArgs
 	PROPERTY(int, port				     , -1) // A special value which means 'use ephemeral port'
 	PROPERTY(int, logLevel               , 2)
 	PROPERTY(bool, enableQtLogs          , false)
+	PROPERTY(bool, enableCosmosEnmesh    , false) // Show and import Enmesh assets in Chaos Cosmos
 	PROPERTY(bool, headlessMode          , false)
 	PROPERTY(bool, noHeartbeat           , true)
 	PROPERTY(int64_t, blenderPID         , 0)
@@ -82,6 +85,18 @@ struct UVAttrLayer
 	std::string name;
 	std::span<const float[2]> data;
 };
+
+
+/// Byte color attributes are stored sRGB-encoded. Cycles decodes them to linear, so do the same.
+/// Built once at load, as Blender's BLI_color_from_srgb_table.
+inline const std::array<float, 256> SRGB_BYTE_TO_LINEAR = [] {
+	std::array<float, 256> t{};
+	for (int i = 0; i < 256; ++i) {
+		const float c = static_cast<float>(i) / 255.f;
+		t[i] = (c < 0.04045f) ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
+	}
+	return t;
+}();
 
 
 struct AttrLayer {
@@ -113,8 +128,7 @@ struct AttrLayer {
 
 	static inline float colorByteToFloat(uint8_t v)
 	{
-		static const float mult = 1.0f / 255.f;
-		return static_cast<float>(v) * mult;
+		return SRGB_BYTE_TO_LINEAR[v];
 	}
 
 	inline VRayBaseTypes::AttrVector getAttrVector(unsigned int idx) const {
@@ -269,6 +283,25 @@ struct PointCloudData
 };
 
 using PointCloudDataPtr = std::shared_ptr<PointCloudData>;
+
+
+/// Zero-copy view of a Blender Gaussian splat point cloud (PointCloud.type == 'GAUSSIAN_SPLAT').
+/// All spans point into Blender's attribute arrays, which must outlive the export.
+struct GaussianSplatData
+{
+	explicit GaussianSplatData(nb::object obj);
+
+	std::string name;
+
+	std::span<const float[3]> positions;       // 'position'
+	std::span<const float[4]> radianceBase;    // 'radiance:base', SH DC r, g, b + opacity in [0, 1]
+	std::span<const float[3]> scales;          // 'scale', linear per-axis scale
+	std::span<const float[4]> rotations;       // 'rotation', quaternion w, x, y, z
+	std::vector<std::span<const float[3]>> sh; // 'radiance:sh_<i>', higher-order SH coefficients r, g, b
+	nb::object                ref;             // Lifetime ref
+};
+
+using GaussianSplatDataPtr = std::shared_ptr<GaussianSplatData>;
 
 
 /// Payload type of one per-instance user attribute column.

@@ -1,0 +1,355 @@
+{
+    "ID": "VolumeShader",
+    "Name": "V-Ray Volume Shader",
+    "Type": "VOLUME",
+    "Parameters": [
+        {
+            "attr": "density",
+            "default": 0.1,
+            "ui": {
+                "display_name": "Density Scale",
+                "soft_min": 0.0,
+                "soft_max": 1.0
+            }
+        },
+        {
+            "attr": "density_tex",
+            "options": {
+                "linked_only": true
+            }
+        },
+        {
+            "attr": "density_falloff",
+            "ui": {
+                "display_name": "Extinction Falloff",
+                "min": 0.0,
+                "soft_max": 1.0
+            }
+        },
+        {
+            "attr": "density_falloff_tex",
+            "options": {
+                "linked_only": true
+            }
+        },
+        {
+            "attr": "density_falloff_start",
+            "ui": {
+                "display_name": "Extinction Start",
+                "min": 0,
+                "soft_max": 8
+            }
+        },
+        {
+            "attr": "transparency_colortex",
+            "type": "COLOR_TEXTURE",
+            "color_prop": "transparency",
+            "tex_prop": "transparency_tex",
+            "ui": {
+                "display_name": "Absorption Color"
+            },
+            "desc": "The color of a white ray after traveling one mean free path (1/density) inside the volume",
+            "default": [
+                0.3678799867630005,
+                0.3678799867630005,
+                0.3678799867630005
+            ]
+        },
+        {
+            "attr": "color_colortex",
+            "type": "COLOR_TEXTURE",
+            "color_prop": "color",
+            "tex_prop": "color_tex",
+            "ui": {
+                "display_name": "Smoke Color"
+            },
+            "desc": "Volume scatter color (single scattering albedo)",
+            "default": [
+                0.5,
+                0.5,
+                0.5
+            ]
+        },
+        {
+            "attr": "emission_colortex",
+            "type": "COLOR_TEXTURE",
+            "color_prop": "emission",
+            "tex_prop": "emission_tex",
+            "ui": {
+                "display_name": "Color"
+            },
+            "desc": "Volume emission color. The emission color in Artistic mode, a multiplier in Blackbody mode",
+            "default": [
+                1.0,
+                1.0,
+                1.0
+            ]
+        },
+        {
+            "attr": "emission_mode",
+            "type": "ENUM",
+            "desc": "How the emission is computed",
+            "default": "0",
+            "items": [
+                [
+                    "0",
+                    "Disabled",
+                    "No emission"
+                ],
+                [
+                    "1",
+                    "Artistic",
+                    "Emission from the emission color"
+                ],
+                [
+                    "2",
+                    "Blackbody",
+                    "Blackbody emission from the temperature, multiplied by the emission color"
+                ]
+            ],
+            "ui": {
+                "display_name": "Mode"
+            }
+        },
+        {
+            "attr": "emission_scaling",
+            "type": "ENUM",
+            "desc": "What the emission is multiplied by",
+            "default": "0",
+            "items": [
+                [
+                    "0",
+                    "No Multiplication",
+                    "The emission is not multiplied"
+                ],
+                [
+                    "1",
+                    "Mult. by Smoke",
+                    "The emission is multiplied by the density"
+                ],
+                [
+                    "2",
+                    "Mult. by Absorption",
+                    "The emission is multiplied by the density and the absorption color"
+                ]
+            ],
+            "ui": {
+                "display_name": "Scaling"
+            }
+        },
+        {
+            "attr": "temperature",
+            "default": 0.0
+        },
+        {
+            "attr": "temperature_tex",
+            "options": {
+                "linked_only": true
+            }
+        },
+        {
+            "attr": "temperature_scale",
+            "default": 2000.0,
+            "ui": {
+                "display_name": "Temperature Scale",
+                "soft_min": 0.0,
+                "soft_max": 5000.0
+            }
+        },
+        {
+            "attr": "phase_function",
+            "ui": {
+                "display_name": "Anisotropy",
+                "min": -1.0,
+                "max": 1.0
+            }
+        },
+        {
+            "attr": "phase_function_tex",
+            "options": {
+                "linked_only": true
+            }
+        },
+        {
+            "attr": "phase_function_falloff",
+            "ui": {
+                "display_name": "Roughness",
+                "soft_min": 0.0,
+                "soft_max": 1.0
+            }
+        },
+        {
+            "attr": "phase_function_falloff_tex",
+            "options": {
+                "linked_only": true
+            }
+        },
+        {
+            "attr": "phase_function_falloff_start",
+            "ui": {
+                "display_name": "Roughness Start",
+                "soft_min": 0,
+                "soft_max": 8
+            }
+        },
+        {
+            "attr": "bounces",
+            "default": 3,
+            "ui": {
+                "display_name": "Scatter Limit",
+                "min": -1,
+                "soft_max": 16
+            }
+        },
+        {
+            "attr": "density_channel",
+            "search": "exporting.volume_export.searchGridNames"
+        },
+        {
+            "attr": "transparency_channel",
+            "search": "exporting.volume_export.searchGridNames"
+        },
+        {
+            "attr": "color_channel",
+            "search": "exporting.volume_export.searchGridNames"
+        },
+        {
+            "attr": "emission_channel",
+            "search": "exporting.volume_export.searchGridNames"
+        },
+        {
+            "attr": "temperature_channel",
+            "search": "exporting.volume_export.searchGridNames"
+        }
+    ],
+    "Options": {
+        "excluded_parameters": [
+            "transparency",
+            "transparency_tex",
+            "color",
+            "color_tex",
+            "emission",
+            "emission_tex",
+            "anisotropic_scattering_optimization",
+            "channels"
+        ]
+    },
+    "Node": {
+        "input_sockets": [
+            {
+                "name": "density_tex",
+                "label": "Density"
+            },
+            {
+                "name": "density_falloff_tex",
+                "label": "Extinction Falloff"
+            },
+            {
+                "name": "color_colortex",
+                "label": "Smoke Color"
+            },
+            {
+                "name": "transparency_colortex",
+                "label": "Absorption Color"
+            },
+            {
+                "name": "emission_colortex",
+                "label": "Emission Color"
+            },
+            {
+                "name": "temperature_tex",
+                "label": "Temperature"
+            },
+            {
+                "name": "phase_function_tex",
+                "label": "Anisotropy"
+            },
+            {
+                "name": "phase_function_falloff_tex",
+                "label": "Roughness"
+            }
+        ]
+    },
+    "Widget": {
+        "widgets": [
+            {
+                "layout": "ROLLOUT",
+                "name": "smoke",
+                "label": "Smoke",
+                "default_closed": false,
+                "attrs": [
+                    {
+                        "name": "density"
+                    },
+                    {
+                        "name": "density_falloff"
+                    },
+                    {
+                        "name": "density_falloff_start"
+                    },
+                    {
+                        "name": "color_colortex"
+                    },
+                    {
+                        "name": "transparency_colortex"
+                    }
+                ]
+            },
+            {
+                "layout": "ROLLOUT",
+                "name": "fire",
+                "label": "Fire",
+                "default_closed": false,
+                "attrs": [
+                    {
+                        "name": "emission_mode"
+                    },
+                    {
+                        "name": "emission_colortex",
+                        "active": {"cond": "::emission_mode!=0"}
+                    },
+                    {
+                        "name": "temperature_scale",
+                        "active": {"cond": "::emission_mode=2"}
+                    },
+                    {
+                        "name": "emission_scaling",
+                        "active": {"cond": "::emission_mode!=0"}
+                    }
+                ]
+            },
+            {
+                "layout": "ROLLOUT",
+                "name": "anisotropy",
+                "label": "Anisotropy",
+                "default_closed": false,
+                "attrs": [
+                    {
+                        "name": "phase_function"
+                    },
+                    {
+                        "name": "phase_function_falloff"
+                    },
+                    {
+                        "name": "phase_function_falloff_start"
+                    }
+                ]
+            },
+            {
+                "layout": "ROLLOUT",
+                "name": "options",
+                "label": "Options",
+                "default_closed": false,
+                "attrs": [
+                    {
+                        "name": "bounces"
+                    },
+                    {
+                        "name": "lpe_label",
+                        "label": "LPE Label"
+                    }
+                ]
+            }
+        ]
+    }
+}

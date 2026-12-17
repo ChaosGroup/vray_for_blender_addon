@@ -4,6 +4,7 @@
 
 
 import bpy
+import hashlib
 import os
 import re
 from collections import defaultdict
@@ -12,12 +13,11 @@ from pathlib import Path
 from vray_blender import debug
 from vray_blender.lib.sys_utils import getDefaultTexturePath
 from vray_blender.lib.blender_utils import tagUsersForUpdate
+from vray_blender.lib.engine_utils import pollEngine, pollTreeType
+from vray_blender.nodes.tools import TEXTURE_PLACEHOLDER_NODE_NAME, deselectNodes, createNode
 from vray_blender.lib import path_utils
 from vray_blender.lib.path_utils import getV4BTempDir
-from vray_blender.plugins import getPluginModule
-from vray_blender.ui.classes import pollEngine, pollTreeType
-from vray_blender.nodes.tools import TEXTURE_PLACEHOLDER_NODE_NAME, deselectNodes
-from vray_blender.nodes.utils import createNode
+from vray_blender.lib.plugin_utils import getPluginModule
 
 VRAY_IMAGE_FORMATS_LIST = ('.png', '.bmp', '.tga', '.hdr', '.sgi', '.rgb', '.rgba',
                          '.jpg', '.jpeg', '.jpe', '.exr', '.pic', '.tif', '.tiff',
@@ -36,6 +36,7 @@ class _ImageTrack:
         self.path = path
         self.updated = updated
         self.originalPath = originalPath # original path of the image, used to check if the image path has been modified
+        self.packed = False # path is a temporary copy of the packed data
 
     def isInitialized(self) -> bool:
         return self.path != ""
@@ -47,11 +48,24 @@ _trackedImages: dict[str, _ImageTrack] = defaultdict(_ImageTrack)
 
 def getTrackedImagePath(image: bpy.types.Image) -> str:
     """ Returns the saved file path of a packed or edited image if it exists. """
-    return _trackedImages[image.name].path
+    imageTrack = _trackedImages[image.name]
+    if image.source == 'FILE' and image.packed_file and not image.is_dirty and not imageTrack.packed:
+        # Packed in this session. Image > Pack doesn't tag the depsgraph, so trackImageUpdates()
+        # may not have run since. The raw packed data write is safe on the render thread.
+        imageTrack.path = _saveTemporaryImage(image)
+        imageTrack.packed = True
+        imageTrack.updated = True
+    # The path is None when the image could not be saved, see _saveTemporaryImage().
+    return imageTrack.path or getDefaultTexturePath()
 
 def imageUpdated(image: bpy.types.Image) -> bool:
     """ Returns True if the image has been recently updated. """
     return _trackedImages[image.name].updated
+
+def clearImageUpdates():
+    """ Mark all tracked images as not updated, as trackImageUpdates() does for an unchanged image. """
+    for imageTrack in _trackedImages.values():
+        imageTrack.updated = False
 
 def untrackImage(image: bpy.types.Image):
     """ Removes a tracked image """
@@ -167,14 +181,23 @@ def trackImageUpdates():
                 elif image.source == "GENERATED" or (image.source in ('FILE', 'TILED') and len(image.packed_files) > 0):
                     # Packed single image or packed UDIM (all tiles) -> save to the V-Ray temp dir.
                     imageTrack.path = _saveTemporaryImage(image)
+                    imageTrack.packed = image.source != "GENERATED"
                 else:
                     imageTrack.path = _resolveImagePath(image)
                     imageTrack.originalPath = image.filepath
-            elif image.source in ('FILE', 'SEQUENCE', 'TILED') and len(image.packed_files) == 0 and image.filepath != imageTrack.originalPath:
+            elif image.source in ('FILE', 'SEQUENCE', 'TILED') and len(image.packed_files) == 0 and (imageTrack.packed or image.filepath != imageTrack.originalPath):
                 imageTrack.path = _resolveImagePath(image)
                 imageTrack.originalPath = image.filepath
+                imageTrack.packed = False
                 imageTrack.updated = True
                 tagUsersForUpdate(image)
+
+                # Drops only the thumbnail keys. The thumbnails stay cached by key, so nodes that don't use this image
+                # get the same key back and reuse theirs. Simpler than finding the nodes that use it.
+                from vray_blender.nodes.utils import tagRedrawNodeEditor
+                from vray_blender.preview.thumbs import service as thumbService
+                thumbService.invalidateAll()
+                tagRedrawNodeEditor()
             else:
                 imageTrack.updated = False
 
@@ -235,13 +258,27 @@ def _saveTemporaryImage(image: bpy.types.Image):
         tokenName = os.path.basename(image.filepath) or f"{image.name}.<UDIM>.exr"
         filePath = os.path.join(getV4BTempDir(), tokenName)
     else:
-        filePath = str(Path(os.path.join(getV4BTempDir(), image.name)).resolve())
+        # An image name may hold characters a file name cannot, e.g. one made from a RawBitmapBuffer. Replacing
+        # them maps several names to one file, as does a case-insensitive file system, so a hash of the name
+        # keeps each image's file its own. The extension stays last, V-Ray picks the loader by it.
+        stem, ext = os.path.splitext(image.name)
+        safeStem = re.sub(r'[<>:"/\\|?*]', '_', stem)
+        nameHash = hashlib.sha1(image.name.encode()).hexdigest()[:8]
+        fileName = f"{safeStem}_{nameHash}{ext}"
+        filePath = str(Path(os.path.join(getV4BTempDir(), fileName)).resolve())
 
     try:
         if image.source == 'FILE' and image.packed_file and not image.is_dirty:
             # image.save() would slowly and lossily re-encode the packed file.
-            with open(filePath, 'wb') as f:
-                f.write(image.packed_file.data)
+            data = image.packed_file.data
+            try:
+                with open(filePath, 'wb') as f:
+                    f.write(data)
+            except OSError:
+                # A copy written for an earlier scene may still be mapped by V-Ray, and Windows refuses
+                # to overwrite a mapped file. Keep it when it is the same size.
+                if not (os.path.isfile(filePath) and os.path.getsize(filePath) == len(data)):
+                    raise
         else:
             image.save(filepath=filePath)
     except (RuntimeError, OSError) as ex:
@@ -284,6 +321,7 @@ class VRAY_OT_import_drop_image(bpy.types.Operator):
             return { 'CANCELLED' }
 
         deselectNodes(ntree)
+        firstNode = None
         for file in self.files:
             # For some reason in newer Blender versions the file name is relative e.g. //img.png
             # and os.path.join(C:\dev\test, //img.png) gives us img.png
@@ -302,6 +340,12 @@ class VRAY_OT_import_drop_image(bpy.types.Operator):
             imageNode.select = True
             imageNode.location = context.space_data.cursor_location
             context.space_data.cursor_location.y -= 350.0
+            firstNode = firstNode or imageNode
+
+        # Make the first new node active, as Blender's own image drop does. Correct Aspect on UV unwrap
+        # and texture paint read the active Bitmap's image.
+        if firstNode:
+            ntree.nodes.active = firstNode
 
         return {'FINISHED'}
 
@@ -385,6 +429,10 @@ def _onBitmapImageMsgbusNotify(tex: bpy.types.Texture):
 
 
 def _onBitmapImageUpdate(node: bpy.types.Node):
+    # The swapped image changes the node's thumbnail, but no node property update reports it
+    from vray_blender.preview.thumbs import service as thumbService
+    thumbService.invalidateNode(node)
+
     ntree = node.id_data
     treeType = getattr(getattr(ntree, 'vray', None), 'tree_type', '')
 
@@ -398,47 +446,48 @@ def _onBitmapImageUpdate(node: bpy.types.Node):
                     obj.update_tag()
     elif treeType == 'WORLD':
         ntree.update_tag()
+    elif treeType == 'MATERIAL':
+        # Material node trees are embedded too, user_map finds no users for them either.
+        if material := next((m for m in bpy.data.materials if m.node_tree == ntree), None):
+            material.update_tag()
     else:
         tagUsersForUpdate(ntree)
 
 
-# Per-node fingerprint of the sequence frame settings, so we can detect edits Blender does not
-# report as depsgraph updates (those settings live on the node's orphan ImageTexture image_user).
-_sequenceBitmapParams: dict[int, tuple] = {}
+# Per-texture fingerprint of the image source and sequence frame settings, so we can detect edits Blender does
+# not report as depsgraph updates (those settings live on the Bitmap node's orphan ImageTexture image_user).
+_bitmapTextureParams: dict[int, tuple] = {}
 
 
 def tagChangedSequenceBitmaps():
-    """ Tag the owning material of any V-Ray Bitmap whose SEQUENCE frame settings (Frames / Start
-        Frame / Offset / Cyclic) changed since the last call, so IPR re-exports it. Blender does not
-        generate a depsgraph update for the orphan ImageTexture's image_user, so we fingerprint and
-        compare here. Driven from depsgraph_update_post (event-driven, no polling timer).
+    """ Tag the owning material of any V-Ray Bitmap whose image source or SEQUENCE frame settings (Frames /
+        Start Frame / Offset / Cyclic) changed since the last call, so IPR re-exports it. An edit of the orphan
+        ImageTexture's image_user only sets the TEXTURE type flag and is not listed in depsgraph.updates, so
+        we fingerprint and compare here. Driven from depsgraph_update_post (event-driven, no polling timer).
+        Walks the textures, one per Bitmap node, and searches the node trees only for a texture that changed.
     """
-    from vray_blender.nodes.tools import iterVRayNodeTrees
-    liveNodes = set()
+    liveTextures = set()
 
-    for ntree in iterVRayNodeTrees():
-        for node in ntree.nodes:
-            if node.bl_idname != 'VRayNodeMetaImageTexture':
-                continue
-            texture = node.texture
-            image = texture.image if texture else None
-            if not (image and image.source == 'SEQUENCE'):
-                continue
+    for texture in bpy.data.textures:
+        if texture.type != 'IMAGE' or not (image := texture.image):
+            continue
 
-            imageUser = texture.image_user
-            nodeKey = node.as_pointer()
-            liveNodes.add(nodeKey)
-            fingerprint = (imageUser.frame_duration, imageUser.frame_start,
-                           imageUser.frame_offset, imageUser.use_cyclic)
-            # Using the new fingerprint as the default means a node we haven't seen before is just
-            # recorded, not tagged - we only re-export on an actual change.
-            if _sequenceBitmapParams.get(nodeKey, fingerprint) != fingerprint:
-                _onBitmapImageUpdate(node)
-            _sequenceBitmapParams[nodeKey] = fingerprint
+        imageUser = texture.image_user
+        textureKey = texture.as_pointer()
+        liveTextures.add(textureKey)
+        fingerprint = (image.source,)
+        if image.source == 'SEQUENCE':
+            fingerprint += (imageUser.frame_duration, imageUser.frame_start, imageUser.frame_offset, imageUser.use_cyclic)
+        # Using the new fingerprint as the default means a texture we haven't seen before is just
+        # recorded, not tagged - we only re-export on an actual change.
+        changed = _bitmapTextureParams.get(textureKey, fingerprint) != fingerprint
+        _bitmapTextureParams[textureKey] = fingerprint
+        if changed and (node := _findBitmapNodeByTexture(texture)):
+            _onBitmapImageUpdate(node)
 
-    # Forget nodes that no longer exist so the dict doesn't grow unbounded.
-    for nodeKey in _sequenceBitmapParams.keys() - liveNodes:
-        del _sequenceBitmapParams[nodeKey]
+    # Forget textures that no longer exist so the dict doesn't grow unbounded.
+    for textureKey in _bitmapTextureParams.keys() - liveTextures:
+        del _bitmapTextureParams[textureKey]
 
 
 def subscribeToBitmapImageUpdates(node: bpy.types.Node):

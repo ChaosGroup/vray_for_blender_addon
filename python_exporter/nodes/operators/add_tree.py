@@ -4,7 +4,7 @@
 
 import bpy
 
-from vray_blender.nodes.operators.misc import _redrawNodeEditor, frameVRayNodes
+from vray_blender.nodes.operators.misc import _redrawNodeEditor, frameVRayNodes, getConvertibleLight
 from vray_blender.nodes import tree_defaults
 from vray_blender.lib import blender_utils
 from vray_blender.lib.attribute_utils import copyPropGroupValues
@@ -70,6 +70,9 @@ class VRAY_OT_add_nodetree_object_lamp(VRayOperatorBase):
             else:
                 self.report({'ERROR'}, "Object type doesn't support node tree!")
                 return {'CANCELLED'}
+        elif ob.vray.isVRayEnmesh:
+            self.report({'ERROR'}, "V-Ray Enmesh objects don't support node trees!")
+            return {'CANCELLED'}
         else:
             tree_defaults.addObjectNodeTree(ob)
 
@@ -216,6 +219,44 @@ class VRAY_OT_convert_nodetree_material(VRAY_OT_message_box_base):
         return False
 
 
+class VRAY_OT_convert_nodetree_light(VRAY_OT_message_box_base):
+    """ Convert the active light's Cycles node tree to a V-Ray light node tree """
+
+    bl_idname      = "vray.convert_nodetree_light"
+    bl_label       = "Convert Cycles Light"
+    bl_description = "Convert the Cycles light node tree to a V-Ray light"
+    bl_options     = {'INTERNAL', 'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        return getConvertibleLight(context) is not None
+
+    def execute(self, context):
+        from vray_blender.nodes.importing import convertLight
+
+        light = getConvertibleLight(context)
+        convertLight(light, self)
+        _redrawNodeEditor()
+        frameVRayNodes(light.node_tree)
+        return {'FINISHED'}
+
+    def invoke(self, context, event):
+        if self._hasVrayNodes(context):
+            self._centerDialog(context, event)
+            return context.window_manager.invoke_props_dialog(self, width=300)
+
+        return self.execute(context)
+
+    def draw(self, context):
+        self.layout.label(text="There are V-Ray nodes in this tree.")
+        self.layout.label(text="If you proceed, they will be deleted.")
+        self._cursorWarp(context)
+
+    def _hasVrayNodes(self, context: bpy.types.Context):
+        from vray_blender.nodes.tools import isVrayNode
+        return any(isVrayNode(n) for n in getConvertibleLight(context).node_tree.nodes)
+
+
 class VRAY_OT_add_new_material(VRayOperatorBase):
     """ Add a new vray material to the active object's material slot """
 
@@ -233,10 +274,17 @@ class VRAY_OT_add_new_material(VRayOperatorBase):
             if (ob.type in blender_utils.NonGeometryTypes) and not (ob.vray.isVRayFur or isEmptyGeom):
                 self.report({'ERROR'}, "Object type doesn't support materials!")
                 return {'CANCELLED'}
+            if blender_utils.isGaussianSplatCloud(ob):
+                self.report({'ERROR'}, "Gaussian splats do not use materials!")
+                return {'CANCELLED'}
 
             # Create a new V-Ray material
             newMtl = bpy.data.materials.new(self.nodeLabel if self.nodeLabel else "Material")
-            tree_defaults.addMaterialNodeTree(newMtl, nodeType=self.nodeType)
+            from vray_blender.exporting.volume_export import getGasDomain
+            nodeType = self.nodeType
+            if not nodeType and ((ob.type == 'VOLUME') or getGasDomain(ob)):
+                nodeType = 'VRayNodeVolumeShader'
+            tree_defaults.addMaterialNodeTree(newMtl, nodeType=nodeType)
 
             # We are using the main node tree of the material to attach V-Ray nodes to. We don't have
             # control over its creation, and Blender is free to attach some default nodes to it. E.g. 
@@ -330,6 +378,7 @@ def getRegClasses():
         VRAY_OT_add_nodetree_decal,
         VRAY_OT_replace_nodetree_material,
         VRAY_OT_convert_nodetree_material,
+        VRAY_OT_convert_nodetree_light,
         VRAY_OT_add_new_material,
         VRAY_OT_copy_material,
         VRAY_OT_add_nodetree_world,

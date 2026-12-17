@@ -3,7 +3,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 import bpy
-import os
 
 from vray_blender.ui import classes
 from vray_blender.lib import lib_utils, draw_utils, plugin_utils
@@ -20,7 +19,7 @@ class VRAY_OT_update_lighting_analysis(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return context.scene.render.engine == 'VRAY_RENDER_RT'
+        return classes.pollEngine(context)
 
     def execute(self, context):
         # The renderer lives in the ZMQ server process; the native module sends a control
@@ -58,9 +57,7 @@ class VRAY_PT_RenderChannels(classes.VRayRenderLayersPanel):
         # LightMix and Denoiser are displayed separately until a better solution for their
         # representation is found. Lighting Analysis is a regular Utility channel (shown in the
         # Utility rollout below), with its Update button next to it there (and on the node too).
-        split = self.layout.split(factor=0.02)
-        split.column()
-        col = split.column()
+        col = draw_utils.subPanel(self.layout)
 
         specialChannels = [ "LightMix", "Denoiser" ]
         if not plugin_utils.isGenAIDisabled():
@@ -151,7 +148,7 @@ class VRAY_PT_Materials(classes.VRayRenderLayersPanel):
     def draw(self, context):
         VRayExporter = context.scene.vray.Exporter
 
-        if context.scene.render.engine in {'VRAY_RENDER_PREVIEW', 'VRAY_RENDER_RT'}:
+        if classes.pollEngine(context):
             expandIcon = 'TRIA_DOWN' if VRayExporter.materialListShowPreview else 'TRIA_RIGHT'
 
             box = self.layout.box()

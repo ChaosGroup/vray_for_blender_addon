@@ -11,10 +11,9 @@ from vray_blender.lib import export_utils, plugin_utils
 from vray_blender.lib.defs import AttrPlugin, ExporterContext, PluginDesc
 from vray_blender.lib.names import Names
 from vray_blender.lib.plugin_utils import objectToAttrPlugin, stringToIntList
-from vray_blender.lib.sys_utils import isGPUEngine
+from vray_blender.lib.engine_utils import isGPUEngine
 from vray_blender.nodes.filters import filterRenderMasks
 from vray_blender.plugins.geometry.GeomHair import getGeomHairPluginName
-from vray_blender.bin import VRayBlenderLib as vray
 
 plugin_utils.loadPluginOnModule(globals(), __name__)
 

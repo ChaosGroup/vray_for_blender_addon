@@ -10,7 +10,7 @@ The general layout of a custom plugin description file is as follows:
 {
    "ID" : "Plugin Type",
    "Name" : "Plugin Label",
-   "Desciption" : "Some plugin",
+   "Description" : "Some plugin",
    "Type" : "The category of the plugin",	
    "Parameters" : [],
    "Widget" : {
@@ -95,7 +95,7 @@ Each parameter may have an `options` dictionary with any of the following:
 
 `derived`: (bool) When true, marks the parameter as a synthetic one, i.e. one which is not a VRay plugin parameter. Such parameters are used to store state which is not directly exported, e.g. the enabled state of a block of properties. 
 
-`value_conv_factor`:(int | float) When present, the value of the property will be multiplied by it when shown in the UI and divided by it when stored in the plugin property. 
+`value_conv_factor`:(int | float) When present, the value of the property will be multiplied by it when shown in the UI and divided by it when stored in the plugin property. A `PERCENTAGE` subtype implies a factor of 100, as most V-Ray plugins take percentages as fractions; set it to 1 for a plugin property already in percent. 
 
 `shadowed`: (bool) When true, a shadow property with a well-known name is registered. This property is not shown in the UI and can be used by the implementation as a cache for the value of the normal property, e.g. when we need to compare the value before and after a change.
 
@@ -194,6 +194,7 @@ Widget descriptions support the following attributes:
 
 		def widgetDrawAttr(bpy.types.Context, layout: bpy.types.Layout, propGroup, widgetAttribute: dict)
 
+`rows`: (list of strings) For a CUSTOM widget, the rows its `custom_draw` function draws. All of them if left out.  
 
 A common widget description may look like this:
 
@@ -281,6 +282,7 @@ A property description adds a single plugin property to the widget UI.
 `active`:		(bool/[`condition`](#conditions)) Enabled / disabled state of the item in the UI.  
 `visible`:		(bool/[`condition`](#conditions)) Visibility of the item in the UI.  
 `slider`:		(bool) Show a slider over a numerical value  
+`highlight`:	(bool) For an object selector, set to false to hide the buttons that highlight the selected object in the viewport. The default value is true.  
 `expand`:	(bool) If the width of the panel is above a certain value (which is hardcoded in our code and can be changed if needed), show ENUM items as buttons instead of a drop-down list.  
 NOTE: currently, the original caption is not shown when `expand` is true ( a bug  ) 
 

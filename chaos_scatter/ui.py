@@ -76,24 +76,12 @@ class CSCATTER_UL_areas(bpy.types.UIList):
 class CSCATTER_UL_cluster_layers(bpy.types.UIList):
     def draw_item(self, context, layout, data, item, icon, active_data, active_property, index):
         row = layout.row(align=True)
-        isBase = (index == 0)
-        row.label(text=item.name or ("Base" if isBase else f"Layer {index}"),
-                  icon='LOCKED' if isBase else 'BRUSH_DATA')
-        if not isBase:
-            row.label(text=f"{len(item.strokes)}")
-            row.prop(item, "color", text="")
-
-
-class CSCATTER_UL_layer_models(bpy.types.UIList):
-    def draw_item(self, context, layout, data, item, icon, active_data, active_property, index):
-        cs = item.id_data.chaos_scatter
-        row = layout.row(align=True)
-        row.prop(item, "model_index", text="#")
-        name = "<invalid>"
-        if 0 <= item.model_index < len(cs.models):
-            if source := resolve.modelSource(cs.models[item.model_index]):
-                name = source.name
-        row.label(text=name)
+        if index == 0:
+            row.label(text="Base", icon='LOCKED')
+            return
+        # Renamed in place (double-click) like any Blender list item
+        row.prop(item, "name", text="", emboss=False, icon='BRUSH_DATA')
+        row.prop(item, "color", text="")
 
 
 def _splitRow(layout):
@@ -315,36 +303,33 @@ class _DistributionDraw:
         # Drawn for both distribution modes: the channel feeds the UV grid AND the density map,
         # which GeomScatter samples through the same UVW. Maya gates these on Surface scattering
         # only, 3ds Max keeps a separate spinner per mode.
-        # The name wins when set (GeomScatter resolves it per target); the index is the
-        # fallback for targets whose UV maps are not named consistently, since the core takes
-        # a single channel for all of them.
-        col = layout.column(align=True)
+        # One UV Map control, as in Enmesh: an empty name falls back to map_channel 0, the first
+        # UV map. GeomScatter resolves the name per target.
         uvSource = _activeTargetMesh(cs)
         if uvSource is not None:
             # Same picker as UVWGenMayaPlace2dTexture. Anchored on the ACTIVE target because
             # that is where the UV maps live; the name still applies to every target.
-            col.prop_search(surface, "map_channel_name", uvSource, "uv_layers", text="UV Map",
-                            icon='GROUP_UVS')
+            layout.prop_search(surface, "map_channel_name", uvSource, "uv_layers", text="UV Map",
+                               icon='GROUP_UVS')
         else:
-            col.prop(surface, "map_channel_name", icon='GROUP_UVS')
-        # The two are ALTERNATIVES, not a pair: GeomScatter ignores map_channel whenever
-        # map_channel_name is set. Showing the index only when there is no name keeps exactly one
-        # live control on screen. The index is still worth having - it addresses "the Nth UV map
-        # on every target", which one shared name cannot express when the targets name their maps
-        # differently, and the core takes a single channel for all of them.
-        if not surface.map_channel_name:
-            col.prop(surface, "map_channel")
+            layout.prop(surface, "map_channel_name", icon='GROUP_UVS')
+        # The index is only drawn when a .vrscene import or an older file already set it, so it
+        # never changes the result unseen. GeomScatter ignores it whenever a name is set.
+        if surface.map_channel and not surface.map_channel_name:
+            layout.prop(surface, "map_channel")
 
 
-def _drawCurve(layout, curveNode, text):
-    """ A curve widget with a heading. template_curve_mapping takes no text and is inherently
-        full-width (Blender's own curve templates switch property_split off), so it gets a label
-        line of its own rather than being left as an unlabelled block in a split layout.
+def _drawCurve(layout, curveNode, idname):
+    """ A falloff curve in a collapsible "Falloff Curve" layout panel. template_curve_mapping
+        takes no text and is inherently full-width (Blender's own curve templates switch
+        property_split off), so it gets a sub-panel header, the way Blender nests its own curves,
+        instead of a bare left-aligned label between right-aligned property rows.
     """
-    col = layout.column(align=True)
-    col.use_property_split = False
-    col.label(text=text)
-    col.template_curve_mapping(curveNode, "mapping")
+    header, body = layout.panel(idname, default_closed=True)
+    header.label(text="Falloff Curve")
+    if body:
+        body.use_property_split = False
+        body.template_curve_mapping(curveNode, "mapping")
 
 
 class _LimitsDraw:
@@ -356,23 +341,28 @@ class _LimitsDraw:
         layout.use_property_split = True
         layout.use_property_decorate = False
 
+        # Dropdowns, not expanded: an expanded row halves the value column and cut
+        # "Position Independent" to "Position In..." at the default panel width. The box already
+        # names the limit, so the fields drop the "Slope" / "Altitude" prefix.
         box = layout.box()
         box.prop(surface, "surface_slope_limit_enabled")
         sub = box.column()
         sub.enabled = surface.surface_slope_limit_enabled
-        sub.row(align=True).prop(surface, "surface_slope_limit_mode", expand=True)
-        sub.prop(surface, "surface_slope_limit_min")
-        sub.prop(surface, "surface_slope_limit_max")
+        sub.prop(surface, "surface_slope_limit_mode", text="Mode")
+        col = sub.column(align=True)
+        col.prop(surface, "surface_slope_limit_min", text="Min")
+        col.prop(surface, "surface_slope_limit_max", text="Max")
 
         box = layout.box()
         box.prop(surface, "surface_altitude_limit_enabled")
         sub = box.column()
         sub.enabled = surface.surface_altitude_limit_enabled
-        sub.row(align=True).prop(surface, "surface_altitude_limit_mode", expand=True)
-        sub.prop(surface, "surface_altitude_limit_min")
-        sub.prop(surface, "surface_altitude_limit_max")
+        sub.prop(surface, "surface_altitude_limit_mode", text="Mode")
+        col = sub.column(align=True)
+        col.prop(surface, "surface_altitude_limit_min", text="Min")
+        col.prop(surface, "surface_altitude_limit_max", text="Max")
         if curveNode := curves.getCurveNode(cs, 'altitude'):
-            _drawCurve(sub, curveNode, "Altitude Falloff")
+            _drawCurve(sub, curveNode, "cs_altitude_falloff")
 
 
 def _drawTransformMap(box, tr, kind):
@@ -381,7 +371,8 @@ def _drawTransformMap(box, tr, kind):
         its Fixed / Random amount enum. Only shown expanded once a map is set, so the three
         controls do not clutter the panel while unused.
     """
-    box.prop(tr, f"transforms_{kind}_map")
+    # Same image picker as the density and cluster color maps
+    box.template_ID(tr, f"transforms_{kind}_map", open="image.open", text="Map")
     if getattr(tr, f"transforms_{kind}_map") is None:
         return
     box.prop(tr, f"transforms_{kind}_map_mode")
@@ -412,11 +403,13 @@ class _TransformsDraw:
         layout.use_property_split = True
         layout.use_property_decorate = False
 
+        # Each box is titled with its channel, so the fields drop the "Translation" / "Rotation" /
+        # "Scale" prefix - the uniform scale row already read just "From" / "To".
         box = layout.box()
         box.label(text="Translation")
-        box.prop(tr, "transforms_translation_from")
-        box.prop(tr, "transforms_translation_to")
-        box.prop(tr, "transforms_translation_step")
+        box.prop(tr, "transforms_translation_from", text="From")
+        box.prop(tr, "transforms_translation_to", text="To")
+        box.prop(tr, "transforms_translation_step", text="Step")
         row = box.row(align=True)
         row.enabled = tr.transforms_translation_step > 0.0
         row.prop(tr, "transforms_translation_step_x", toggle=True)
@@ -426,9 +419,9 @@ class _TransformsDraw:
 
         box = layout.box()
         box.label(text="Rotation")
-        box.prop(tr, "transforms_rotation_from")
-        box.prop(tr, "transforms_rotation_to")
-        box.prop(tr, "transforms_rotation_step")
+        box.prop(tr, "transforms_rotation_from", text="From")
+        box.prop(tr, "transforms_rotation_to", text="To")
+        box.prop(tr, "transforms_rotation_step", text="Step")
         row = box.row(align=True)
         row.enabled = tr.transforms_rotation_step > 0.0
         row.prop(tr, "transforms_rotation_step_x", toggle=True)
@@ -446,9 +439,9 @@ class _TransformsDraw:
             row.prop(tr, "transforms_scale_from", index=0, text="From")
             row.prop(tr, "transforms_scale_to", index=0, text="To")
         else:
-            box.prop(tr, "transforms_scale_from")
-            box.prop(tr, "transforms_scale_to")
-        box.prop(tr, "transforms_scale_step")
+            box.prop(tr, "transforms_scale_from", text="From")
+            box.prop(tr, "transforms_scale_to", text="To")
+        box.prop(tr, "transforms_scale_step", text="Step")
         row = box.row(align=True)
         row.enabled = tr.transforms_scale_step > 0.0
         row.prop(tr, "transforms_scale_step_x", toggle=True)
@@ -472,14 +465,14 @@ class _LookAtDraw:
         layout.enabled = lookAt.look_at_enabled
 
         layout.prop(lookAt, "look_at_target")
-        layout.prop(lookAt, "look_at_falloff_distance")
         layout.prop(lookAt, "look_at_models_orientation_axis")
-        row = layout.row(align=True)
-        row.use_property_split = False
-        row.prop(lookAt, "look_at_models_orientation_axis_invert")
-        row.prop(lookAt, "look_at_horizontal")
+        # Plain split-layout checkboxes, like every other bool in the addon. A non-split row put
+        # them flush left under the right-aligned labels.
+        layout.prop(lookAt, "look_at_models_orientation_axis_invert")
+        layout.prop(lookAt, "look_at_horizontal")
+        layout.prop(lookAt, "look_at_falloff_distance")
         if curveNode := curves.getCurveNode(cs, 'lookat'):
-            _drawCurve(layout, curveNode, "Look At Falloff")
+            _drawCurve(layout, curveNode, "cs_look_at_falloff")
 
 
 class _ClustersDraw:
@@ -497,25 +490,29 @@ class _ClustersDraw:
         layout.prop(clusters, "clustered_distribution_mode")
         mode = clusters.clustered_distribution_mode
         if mode == '0':
+            # Grouped as pattern placement, then cluster shape. Size and Scale are the same knob
+            # for the two mappings (GeomScatter: size is XY-only, scale UV-only), so only the
+            # live one is drawn.
             layout.prop(clusters, "clusters_gen_mapping")
-            layout.prop(clusters, "clusters_gen_seed")
-            layout.prop(clusters, "clusters_gen_size")
-            layout.prop(clusters, "clusters_gen_scale")
-            layout.prop(clusters, "clusters_gen_rotation")
-            if clusters.clusters_gen_mapping == '0':
-                col = layout.column(align=True)
-                col.prop(clusters, "clusters_gen_offset_x")
-                col.prop(clusters, "clusters_gen_offset_y")
-            else:
-                col = layout.column(align=True)
-                col.prop(clusters, "clusters_gen_offset_u")
-                col.prop(clusters, "clusters_gen_offset_v")
+            isXY = clusters.clusters_gen_mapping == '0'
+            if not isXY:
                 layout.prop(clusters, "clusters_gen_uv_chanel")
-            layout.prop(clusters, "clusters_gen_roughness")
-            layout.prop(clusters, "clusters_gen_edge_blend")
-            layout.prop(clusters, "clusters_gen_diversity")
+            layout.prop(clusters, "clusters_gen_size" if isXY else "clusters_gen_scale")
+            layout.prop(clusters, "clusters_gen_rotation")
+            col = layout.column(align=True)
+            col.prop(clusters, "clusters_gen_offset_x" if isXY else "clusters_gen_offset_u")
+            col.prop(clusters, "clusters_gen_offset_y" if isXY else "clusters_gen_offset_v")
+
+            layout.separator()
+            col = layout.column(align=True)
+            col.prop(clusters, "clusters_gen_roughness")
+            col.prop(clusters, "clusters_gen_edge_blend")
+            col.prop(clusters, "clusters_gen_diversity")
+            layout.prop(clusters, "clusters_gen_seed", text="Seed")
         elif mode == '1':
-            layout.prop(clusters, "cluster_instances_color_map")
+            # Same image picker as the density map
+            layout.template_ID(clusters, "cluster_instances_color_map", open="image.open",
+                               text="Color Map")
             col = layout.column(align=True)
             col.use_property_split = False
             # The match key is each model's viewport display color (Object Properties > Viewport
@@ -552,34 +549,36 @@ class _ClustersDraw:
         layer = clusters.layers[idx]
         isBase = (idx == 0)
 
+        # The layer's name and color are edited in the list row itself
         box = layout.box()
-        box.label(text="Base layer - fills the whole surface" if isBase
-                  else f"Paint layer: {layer.name}",
-                  icon='LOCKED' if isBase else 'BRUSH_DATA')
-        if not isBase:
-            box.prop(layer, "name")
+        if isBase:
+            box.label(text="Base layer - fills the whole surface", icon='LOCKED')
 
+        # A checklist of the Scattered Models, like the guest picker of V-Ray for SketchUp, instead
+        # of a list of model indices to type in
         box.label(text="Models in this layer:")
-        r = box.row()
-        r.template_list("CSCATTER_UL_layer_models", "", layer, "models",
-                        layer, "models_active_index", rows=2)
-        c = r.column(align=True)
-        c.operator("chaos_scatter.cluster_layer_model_add", icon='ADD', text="")
-        c.operator("chaos_scatter.cluster_layer_model_remove", icon='REMOVE', text="")
+        inLayer = {m.model_index for m in layer.models}
+        col = box.column(align=True)
+        for i, model in enumerate(clusters.id_data.chaos_scatter.models):
+            source = resolve.modelSource(model)
+            row = col.row()
+            row.alignment = 'LEFT'
+            op = row.operator("chaos_scatter.cluster_layer_model_toggle",
+                              text=source.name if source else "(empty)", emboss=False,
+                              icon='CHECKBOX_HLT' if i in inLayer else 'CHECKBOX_DEHLT')
+            op.model_index = i
 
         if isBase:
             box.label(text="Add paint layers above to paint model clumps", icon='INFO')
             return
 
+        # Brush controls laid out like the Instance Paint panel
         box.separator()
-        box.prop(layer, "color")
-        brow = box.row(align=True)
-        brow.prop(clusters, "paint_radius")
-        brow.prop(clusters, "paint_erase", toggle=True)
-        # Stroke stacking order within the layer: a stroke only overrides strokes on a LOWER
-        # sublayer. Emitted with every stroke record (params.buildClusterArrays), so leaving it
-        # undrawn pinned the whole feature to 0.
-        box.prop(clusters, "paint_sub_layer")
+        col = box.column()
+        col.use_property_split = True
+        col.use_property_decorate = False
+        col.prop(clusters, "paint_radius")
+        col.prop(clusters, "paint_erase", toggle=True)
         box.operator("chaos_scatter.paint_cluster", icon='BRUSH_DATA', text="Paint")
         box.operator("chaos_scatter.cluster_clear_strokes", icon='X', text="Clear Strokes")
         box.label(text=f"{len(layer.strokes)} stroke(s)")
@@ -597,7 +596,7 @@ class _InstancePaintDraw:
         layout.use_property_split = True
         layout.use_property_decorate = False
 
-        layout.label(text="Paint individual instances (model follows the distribution)", icon='INFO')
+        layout.label(text="The model follows the distribution", icon='INFO')
         col = layout.column(align=True)
         col.prop(ip, "paint_radius")
         col.prop(ip, "paint_spacing")
@@ -783,7 +782,6 @@ _CLASSES = [
     CSCATTER_UL_models,
     CSCATTER_UL_areas,
     CSCATTER_UL_cluster_layers,
-    CSCATTER_UL_layer_models,
 ]
 _CLASSES += _makePanels(_SidebarHost, "CSCATTER_PT_SB", "CSCATTER_PT_sidebar_main")
 _CLASSES += _makePanels(_VRaySidebarHost, "CSCATTER_PT_VR", "CSCATTER_PT_vray_main")

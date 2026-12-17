@@ -20,8 +20,11 @@
 from chaos_scatter import params
 
 
-def applyPresetParams(cs, attrs: dict) -> tuple[int, list[str]]:
+def applyPresetParams(cs, attrs: dict, presetCompat: bool = True) -> tuple[int, list[str]]:
     """ Write the preset's parameter values onto the propgroup.
+
+        presetCompat is False for a scatter imported from a .vrscene, which carries the file's own
+        compatibility values in cs.compat instead.
 
         Returns (applied count, list of notes worth showing the user).
     """
@@ -55,7 +58,8 @@ def applyPresetParams(cs, attrs: dict) -> tuple[int, list[str]]:
         notes.append("the preset's falloff curve is not imported; the default curve is used")
 
     # The preset's own compatibility semantics, see params.PRESET_COMPAT_FLAGS.
-    cs.preset_compat = True
+    if presetCompat:
+        cs.preset_compat = True
 
     return applied, notes
 

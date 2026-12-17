@@ -1,6 +1,6 @@
 
 {
-    "Desciption" : "BRDFBlinn",
+    "Description" : "BRDFBlinn",
     "ID" : "BRDFBlinn",
     "Name" : "Blinn",
     "Parameters" : 

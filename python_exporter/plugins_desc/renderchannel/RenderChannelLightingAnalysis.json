@@ -1,6 +1,6 @@
 
 {
-    "Desciption" : "RenderChannelLightingAnalysis",
+    "Description" : "RenderChannelLightingAnalysis",
     "ID" : "RenderChannelLightingAnalysis",
     "Name" : "Render Channel Lighting Analysis",
     "Parameters" : 

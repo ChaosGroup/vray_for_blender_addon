@@ -6,20 +6,10 @@
             "items" : 
             [
                 [ "0", "Full size textures", "Full size textures" ],
-                [ "1", "Resize textures", "Resize textures" ],
                 [ "3", "Compressed", "Compressed" ]
             ],
             "default" : "0",
             "ui" : { "display_name" : "Texture Mode" }
-        },
-        {
-            "attr" : "opencl_texsize",
-            "ui" : { "display_name" : "Texture Size" }
-        },
-        {
-            "attr" : "opencl_textureFormat",
-            "default" : "2",
-            "ui" : { "display_name" : "Texture Format" }
         },
         {
             "attr" : "out_of_core_textures",

@@ -1,6 +1,6 @@
 
 {
-    "Desciption" : "TexModoFresnelSchlick",
+    "Description" : "TexModoFresnelSchlick",
     "ID" : "TexModoFresnelSchlick",
     "Name" : "Modo Fresnel Schlick",
     "Parameters" : 

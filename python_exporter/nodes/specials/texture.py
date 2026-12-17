@@ -35,6 +35,7 @@ class VRaySocketColorUnclamped(VRaySocketColor):
         min = 0.0,
         soft_min = 0.0,
         soft_max = 1.0,
+        default = (1.0, 1.0, 1.0),
         update = selectedObjectTagUpdate
     )
 
@@ -188,8 +189,8 @@ class VRayNodeTexLayeredMax(VRayNodeBase):
     layers: bpy.props.IntProperty(options={'HIDDEN'})
 
     @classmethod
-    def poll(cls, context):
-        return cls.bl_idname.startswith('VRayNode') and bpy.context.engine == 'VRAY_RENDER_RT'
+    def poll(cls, ntree):
+        return cls.bl_idname.startswith('VRayNode') and classes.pollEngine(bpy.context)
 
     def init(self, context):
         for i in range(2):

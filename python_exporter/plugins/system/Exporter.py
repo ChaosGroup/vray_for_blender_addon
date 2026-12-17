@@ -25,6 +25,33 @@ def _onImageToBlenderUpdate(self, context):
     forceCompositorRefresh()
 
 
+def _treeHasFileOutput(tree: bpy.types.NodeTree, visited: set) -> bool:
+    """ True when the compositor node tree, or a node group in it, has an active File Output node """
+    if (tree is None) or (tree in visited):
+        return False
+    visited.add(tree)
+
+    for node in tree.nodes:
+        if node.mute:
+            continue
+        if node.bl_idname == 'CompositorNodeOutputFile':
+            if any(sock.is_linked for sock in node.inputs):
+                return True
+        elif (node.bl_idname == 'CompositorNodeGroup') and _treeHasFileOutput(node.node_tree, visited):
+            return True
+    return False
+
+
+def _onAutoSaveRenderUpdate(self, context):
+    from vray_blender.engine import syncImageSaveFlag
+    syncImageSaveFlag(context.scene)
+
+
+def _onOutputSaverUpdate(self, context):
+    _onImageToBlenderUpdate(self, context)
+    _onAutoSaveRenderUpdate(self, context)
+
+
 def _stereoToggleUpdate(self, context):
         scene = context.scene
         vrayScene = scene.vray
@@ -67,12 +94,12 @@ def _syncLinkedDenoiserEngine(exporter, context):
 
 
 def _viewportEngineUpdate(self, context):
-    from vray_blender.engine import resetViewportIprRendering
+    from vray_blender.engine import restartViewportIprRendering
     
     if self.linked_denoiser:
         _syncLinkedDenoiserEngine(self, context)
     
-    resetViewportIprRendering()
+    restartViewportIprRendering()
 
 
 def _linkedDenoiserUpdate(self, context):
@@ -334,8 +361,48 @@ class VRayExporter(bpy.types.PropertyGroup):
         name = "Save Render",
         description = "Save render automatically",
         default = False,
+        update = _onAutoSaveRenderUpdate,
         options = set()
     )
+
+    output_saver: bpy.props.EnumProperty(
+        name = "Save With",
+        description = "Which application writes the rendered images to disk",
+        items = (
+            ('VRAY',    "V-Ray",   "V-Ray saves the rendered image using the V-Ray output settings. "
+                                   "With a compositor File Output node, animations are rendered one frame at a time"),
+            ('BLENDER', "Blender", "Blender saves the image after compositing, using the Output panel settings. "
+                                   "Animations are rendered one frame at a time"),
+        ),
+        default = 'VRAY',
+        update = _onOutputSaverUpdate,
+        options = set()
+    )
+
+    def useBlenderOutput(self) -> bool:
+        """ True when Blender composites and saves the production render """
+        return self.auto_save_render and (self.output_saver == 'BLENDER') and not self.isBakeMode
+
+    def imageToBlender(self) -> bool:
+        """ True when the rendered image is transferred to Blender """
+        return self.image_to_blender or (self.output_saver == 'BLENDER')
+
+    def compositorWritesFiles(self) -> bool:
+        """ True when the compositor writes files of its own through File Output nodes """
+        scene = self.id_data
+        return scene.render.use_compositing and self.imageToBlender() and not self.isBakeMode \
+                and _treeHasFileOutput(scene.compositing_node_group, set())
+
+    def blenderDrivesAnimation(self) -> bool:
+        """ True when Blender renders animations one frame per job, so that every frame is composited """
+        return self.useBlenderOutput() or (self.use_frame_range and self.compositorWritesFiles())
+
+    def fileOutputFramesError(self) -> str:
+        """ The reason a V-Ray animation cannot be rendered frame by frame for the compositor, or "" """
+        if self.useBlenderOutput() or self.use_frame_range or not self.compositorWritesFiles():
+            return ""
+        return "The compositor has a File Output node, which needs the scene frame range. " \
+               "Turn on 'Use Frame Range' in the Frame Range panel."
 
     subsurf_to_osd: bpy.props.BoolProperty(
         name        = "Subsurf To OpenSubdiv",

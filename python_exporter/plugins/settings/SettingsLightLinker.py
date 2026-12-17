@@ -35,16 +35,26 @@ def exportCustom(ctx: ExporterContext, pluginDesc: PluginDesc):
 
     # These variables are captured by the local functions. Listed here just for clarity.
     light: bpy.types.Light  = None
-    excludeList             = []
+    lightPlugin: AttrPlugin = None
 
-    def fillLightExclusionAttrs(illuminationShadowType, listAttrName: str, flagAttrName: str, includeExcludeFlag: bool):
-        if light.vray.illumination_shadow == illuminationShadowType or light.vray.illumination_shadow == '2':
-            if not pluginDesc.getAttribute(listAttrName):
-                pluginDesc.setAttribute(listAttrName, plugin_utils.AttrListValue())
-            
-            pluginDesc.getAttribute(listAttrName).append(excludeList)
-            pluginDesc.appendToListAttribute(flagAttrName, includeExcludeFlag)
-        
+    def fillLightExclusionAttrs(itemFlag: str, listAttrName: str, flagAttrName: str, includeExcludeFlag: bool):
+        objectList = light.vray.objectList
+        # When no item has the flag on, that part of the light is not linked at all. Otherwise
+        # an Include list would include nothing.
+        items = [i for i in objectList.selectedItems if i.enabled and (i.objectPtr is not None)]
+        if items and not any(getattr(i, itemFlag) for i in items):
+            return
+
+        # Each list starts with the light object itself, followed by the objects with the flag on
+        excludeList = [lightPlugin]
+        excludeList += [objectToAttrPlugin(o) for o in objectList.getSelectedItems(ctx.ctx, '', itemFlag)]
+
+        if not pluginDesc.getAttribute(listAttrName):
+            pluginDesc.setAttribute(listAttrName, plugin_utils.AttrListValue())
+
+        pluginDesc.getAttribute(listAttrName).append(excludeList)
+        pluginDesc.appendToListAttribute(flagAttrName, includeExcludeFlag)
+
     def listHasChanges(listAttrName: str, listPrevValue):
         return (pluginDesc.getAttribute(listAttrName) or AttrListValue()) != listPrevValue
     
@@ -88,21 +98,14 @@ def exportCustom(ctx: ExporterContext, pluginDesc: PluginDesc):
 
         
         for lightPlugin in lightPlugins:
-                
-            # Each list starts with the light object itself
-            excludeList = [lightPlugin]
-
-            # Get the list of affected objects from the object selector
-            excludeList += [objectToAttrPlugin(o) for o in light.vray.objectList.getSelectedItems(ctx.ctx, searchCollection='')]
-            
             # include_exclude_light_flags and include_exclude_shadow_flags
             # take '0' for exclusion and '1' for inclusion
             includeExcludeFlag = int(light.vray.include_exclude) - 1
 
             # Light inclusion/exclusion
-            fillLightExclusionAttrs('0', _IGNORED_LIGHTS_ATTR, _INCLUDE_EXCLUDE_LIGHT_ATTR, includeExcludeFlag)
+            fillLightExclusionAttrs('illumination', _IGNORED_LIGHTS_ATTR, _INCLUDE_EXCLUDE_LIGHT_ATTR, includeExcludeFlag)
             # Shadows inclusion/exclusion
-            fillLightExclusionAttrs('1', _IGNORED_SHADOWS_ATTR, _INCLUDE_EXCLUDE_SHADOW_ATTR, includeExcludeFlag)
+            fillLightExclusionAttrs('shadows', _IGNORED_SHADOWS_ATTR, _INCLUDE_EXCLUDE_SHADOW_ATTR, includeExcludeFlag)
 
             lightListsAreValid = True
 

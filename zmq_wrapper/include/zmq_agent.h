@@ -141,7 +141,10 @@ private:
 
 	ZmqTimeouts timeouts;           ///< Timeout settings
 	MsgQueue msgQueue;              ///< Queue for outgoing messages
-	std::mutex queueMutex;          ///< Guards msgQueue
+	std::mutex queueMutex;          ///< Guards msgQueue, and keeps wakeSend from being closed while send() uses it
+	zmq::socket_t wakeSend;         ///< send() writes here to wake the poller thread, which may be waiting in recvPending()
+	zmq::socket_t wakeRecv;         ///< Polled by the poller thread next to the connection socket
+	std::atomic_bool wakePending;   ///< A wake message is on its way, so send() does not need to write another one
 	std::thread pollerThread;       ///< Thread for the polling operations
 
 	TimePoint lastActivity;         ///< Last time when activity was detected on the connected peer

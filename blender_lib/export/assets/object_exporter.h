@@ -13,6 +13,7 @@ namespace VRayForBlender {
 	// Forward declarations
 	namespace Interop {
 		struct PointCloudData;
+		struct GaussianSplatData;
 		struct InstancerData;
 	}
 
@@ -21,6 +22,7 @@ namespace VRayForBlender {
 	namespace Assets
 	{
 		VRayBaseTypes::AttrValue exportPointCloud(const Interop::PointCloudData& pc, ZmqExporter& exporter);
+		VRayBaseTypes::AttrValue exportGaussianSplats(const Interop::GaussianSplatData& gs, ZmqExporter& exporter);
 		VRayBaseTypes::AttrValue exportInstancer (const Interop::InstancerData& inst, ZmqExporter& exporter);
 	}
 

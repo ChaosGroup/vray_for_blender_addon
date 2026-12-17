@@ -1,6 +1,6 @@
 
 {
-    "Desciption" : "GeomStaticMesh",
+    "Description" : "GeomStaticMesh",
     "ID" : "GeomStaticMesh",
     "Name" : "Geom Static Mesh",
     "Parameters" : 

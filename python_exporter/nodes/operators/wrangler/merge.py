@@ -237,6 +237,8 @@ class VRAY_OT_WR_lazy_mix(VRayOperatorBase):
     bl_label = "Lazy Mix"
     bl_options = {'REGISTER', 'UNDO'}
 
+    _mousePath: list[tuple[int, int]]
+
     mode: bpy.props.EnumProperty(
         name="Mode",
         items=_MODE_ITEMS,

@@ -1,6 +1,6 @@
 
 {
-    "Desciption" : "TexPerVertexHairSampler",
+    "Description" : "TexPerVertexHairSampler",
     "ID" : "TexPerVertexHairSampler",
     "Name" : "Per Vertex Hair Sampler",
     "Parameters" : 

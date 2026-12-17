@@ -5,7 +5,7 @@
 
 import bpy
 from vray_blender.lib.defs import ExporterContext
-from vray_blender.lib import plugin_utils, blender_utils
+from vray_blender.lib import plugin_utils
 from vray_blender.lib.camera_utils import CAM_TYPE_ORTHOGONAL
 from vray_blender.lib.names import Names
 

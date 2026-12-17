@@ -5,11 +5,10 @@
 import threading
 import time
 import bpy
-from typing import Optional
 
 from vray_blender.engine import waitForRenderStop
 from vray_blender.engine.renderer_prod_base import VRayRendererProdBase
-from vray_blender.exporting import view_export
+from vray_blender.exporting import settings_export, view_export
 from vray_blender.exporting.update_tracker import UpdateTracker
 
 from vray_blender import debug
@@ -17,7 +16,7 @@ from vray_blender.lib.blender_utils import TestBreak, preserveInitialFrame, setF
 from vray_blender.lib.camera_utils import isSameCamera
 from vray_blender.lib.path_utils import getV4BTempDir
 from vray_blender.lib.common_settings import CommonSettings, collectExportSceneSettings
-from vray_blender.lib.defs import ExporterContext, ExporterType, ProdRenderMode
+from vray_blender.lib.defs import ExporterContext, ExporterType, ProdRenderMode, UIRegionContext
 from vray_blender.lib.lib_utils import framesToSequences
 from vray_blender.lib.names import syncUniqueNames
 
@@ -48,6 +47,10 @@ class VRayRendererProd(VRayRendererProdBase):
 
     # Fake view layer use keyframe that will be set before the rendering starts.    
     fakeViewLayerKeyframe: float | None  = None
+
+    # UI context of the request, set in startProdRenderSync(). Only its view copy reaches the export, for
+    # a "Viewport" render from the camera dropdown of the VFB Render button. Cleared when the render job ends.
+    uiRegionContext: UIRegionContext | None = None
 
     # Upper bound for the wait in abort(). Only ever reached if the job thread is stuck, and
     # giving up on it is safe: the native side then hands the main exporter over to that thread
@@ -169,6 +172,8 @@ class VRayRendererProd(VRayRendererProdBase):
                 case ProdRenderMode.RENDER:
                     errMsg = self._render(scene, engine)
                     success = not bool(errMsg)
+                case ProdRenderMode.VANTAGE_ANIMATION:
+                    self._renderVantageAnimation(scene, engine)
                 case _:
                     assert False, f"Invalid render mode in PROD renderer: {__class__.renderMode}"
 
@@ -267,6 +272,47 @@ class VRayRendererProd(VRayRendererProdBase):
         return None
 
 
+    def _renderVantageAnimation(self, scene: bpy.types.Scene, engine: bpy.types.RenderEngine):
+        """ Render the animation in Vantage like V-Ray for Cinema 4D: the scene is exported frame by
+            frame with the production settings and Vantage picks the frames to render.
+        """
+        from vray_blender.engine.renderer_vantage import VantageSequence
+
+        commonSettings = self.exporterCtx.commonSettings
+        frames = commonSettings.animation.frames
+        sequence = VantageSequence(getVRayPreferences().vantage_host, lambda: engine.test_break() or self.aborted)
+
+        with preserveInitialFrame(scene):
+            # The first export starts the renderer, which connects to Vantage. Vantage needs the
+            # scene before it can start a sequence.
+            self._exportVantageFrame(engine, frames[0])
+
+            frame = sequence.start(frames[0], frames[-1], commonSettings.animation.fps)
+            try:
+                while frame is not None:
+                    self._exportVantageFrame(engine, frame)
+                    self._reportInfo(engine, f"Vantage is rendering frame {frame} of {sequence.endFrame}")
+                    frame = sequence.renderFrame(frame)
+            except TestBreak.Exception:
+                sequence.cancel()
+                raise
+
+        self._reportInfo(engine, "Vantage finished rendering the animation" if sequence.completed else "Vantage animation render was cancelled")
+
+
+    def _exportVantageFrame(self, engine: bpy.types.RenderEngine, frame: float):
+        self._exportAnimationFrame(engine, frame)
+        self.exporterCtx.fullExport = False
+
+        # Like the Live Link: SettingsCurrentFrame, which Vantage needs to update the motion blur
+        # velocities, and the V-Ray proxies.
+        settings_export.exportCurrentFrame(self.exporterCtx)
+
+        # The first call starts the renderer, the next ones commit the frame.
+        vray.finishExport(self.renderer, interactive=True)
+        self._persistState(self.exporterCtx)
+
+
     def _writeVrscene(self, scene: bpy.types.Scene, engine: bpy.types.RenderEngine, baseScenePath="", isCloudExport=False):
         """ Export the full animation sequence to V-Ray and write a .vrscene file """
         self._exportFullScene(scene, engine)
@@ -331,9 +377,20 @@ class VRayRendererProd(VRayRendererProdBase):
             self._reportError(engine, str(ex))
             return False
 
+        if __class__.renderMode == ProdRenderMode.VANTAGE_ANIMATION:
+            # The Live Link renderer has to run in interactive mode, DR2 crashes in a production mode
+            # when Vantage starts the sequence.
+            commonSettings.renderMode = commonSettings.getRenderMode(interactive=True)
+            # Vantage blurs the motion between frames in post, there are no subframes to export.
+            commonSettings.exportMotionData = False
+
         self.exporterCtx = self._getExporterContext(engine, depsgraph, commonSettings)
         # Value was overridden in the vray.render operator
         self.exporterCtx.forceAnimationMode = __class__.forceAnimationMode
+        # Only the copy of the 3D view: this is the render job thread, see ViewSnapshot.
+        if uiRegionContext := __class__.uiRegionContext:
+            self.exporterCtx.viewSnapshot = uiRegionContext.viewSnapshot
+        self.exporterCtx.vantageAnimation = __class__.renderMode == ProdRenderMode.VANTAGE_ANIMATION
 
         if self.exporterCtx.isAnimation and (len(commonSettings.animation.frames) == 0):
             self._reportInfo(engine, f"View layer '{depsgraph.view_layer_eval.name}' is not enabled for the selected frames")
@@ -346,6 +403,9 @@ class VRayRendererProd(VRayRendererProdBase):
                     and getVRayPreferences().export_proxy_animation_range == 'FRAME_RANGE'
                 )
                 exporterType = ExporterType.ANIMATION if (self.exporterCtx.isAnimation or isProxyAnimationExport) else ExporterType.PROD
+                if __class__.renderMode == ProdRenderMode.VANTAGE_ANIMATION:
+                    # Renders in Vantage through a Live Link renderer
+                    exporterType = ExporterType.VANTAGE_LIVE_LINK
                 self.renderer = self._createRenderer(exporterType)
 
                 def onStopped():
@@ -371,8 +431,9 @@ class VRayRendererProd(VRayRendererProdBase):
 
 
     def _renderSingleFrame(self, engine: bpy.types.RenderEngine, frame):
-        """ Export and render а single frame. """
+        """ Export and render a single frame. """
         vray.setRenderFrame(self.renderer, frame)
+        self.exporterCtx.currentFrame = frame
         self._export(engine, self.exporterCtx)
 
         debug.printDebug("Start single-frame render.")
@@ -452,7 +513,7 @@ class VRayRendererProd(VRayRendererProdBase):
             currentIdx = frames.index(currentFrame)
             nextFrame = frames[currentIdx + 1] if currentIdx + 1 < len(frames) else None
         except ValueError:
-            nextFrame = None
+            currentIdx, nextFrame = -1, None
 
         while vray.renderJobIsRunning(self.renderer):
             __class__.testBreak(engine)
@@ -607,7 +668,11 @@ class VRayRendererProd(VRayRendererProdBase):
         debug.printInfo("Finalize render job.")
 
         if self.aborted:
-            self._reportInfo(engine, "Render job aborted. Check console log for details.")
+            # An error stops the animation that Blender is driving
+            commonSettings = self.exporterCtx.commonSettings
+            stopsAnimation = engine.is_animation and (commonSettings.useBlenderOutput or commonSettings.blenderDrivesAnimation)
+            report = self._reportError if stopsAnimation else self._reportInfo
+            report(engine, "Render job aborted. Check console log for details.")
 
             if self.renderer:
                 waitForRenderStop(self.renderer)
@@ -648,9 +713,14 @@ class VRayRendererProd(VRayRendererProdBase):
         if not bpy.app.background:
             return True
 
+        scene = bpy.context.scene
+
+        # Blender drives the animation and each request renders one frame
+        if scene.vray.Exporter.blenderDrivesAnimation() and (__class__.renderMode == ProdRenderMode.RENDER):
+            return True
+
         # In headless mode, Blender will create a new renderer for each animation frame. We are rendering
         # the whole animation using just 1 renderer, so skip all render requests after the first one
-        scene = bpy.context.scene
         if scene.vray.Exporter.animation_mode == 'FRAME' or (scene.frame_current == scene.frame_start):
             return True
 

@@ -11,14 +11,14 @@ from vray_blender.lib import gl_draw
 from vray_blender.lib.common_settings import CommonSettings
 from vray_blender.lib.camera_utils import ViewParams
 from vray_blender.lib.defs import (UIRegionContext, ExporterContext, RendererMode, PersistedState,
-                                    RenderMaskState, UIRegionContext, getObjTrackId)
+                                    RenderMaskState, getObjTrackId)
 from vray_blender.lib.names import syncObjectUniqueName, syncUniqueNames, Names
 from vray_blender.lib.plugin_utils import objectToAttrPlugin, stringToIntList
 from vray_blender.lib import export_utils
 from vray_blender.exporting.instancer_export import InstancerExporter
 from vray_blender.exporting.plugin_tracker import ObjTracker, ScopedNodeTracker
 from vray_blender.exporting.settings_export import SettingsExporter
-from vray_blender.exporting.tools import isObjectVrayProxy, isObjectVrayScene
+from vray_blender.exporting.tools import isObjectVrayScene
 from vray_blender.exporting.update_tracker import UpdateTracker, UpdateTarget
 from vray_blender.exporting import tools, obj_export, mtl_export, view_export, settings_export, light_export, world_export, fur_export, instancer_export, reference_collector
 from vray_blender.nodes.filters import filterRenderMasks
@@ -189,6 +189,7 @@ def _persistState(self, exporterCtx: ExporterContext):
 
     # Only after a successful export - a failed cycle must not hide the change from its retry.
     self.persistedState.referencedAttrNames = exporterCtx.collectedAttrNames
+    exporterCtx.commitAnimatedValues()
 
     viewLayer = exporterCtx.dg.view_layer
     self.persistedState.materialOverrideMode = viewLayer.vray.material_override_mode
@@ -216,19 +217,7 @@ def _syncAnimFrame(self, exporterCtx: ExporterContext):
 
     self.lastExportedFrame = exporterCtx.currentFrame
 
-    settingsExporter = SettingsExporter(exporterCtx)
-    settingsExporter.exportPlugin("SettingsCurrentFrame")
-
-    for proxy in [o for o in exporterCtx.sceneObjects if isObjectVrayProxy(o)]:
-        pluginName = Names.pluginObject("vrayproxy", Names.object(proxy))
-
-        # Make a void change to a property of the plugin in order to force a re-export.
-        # Without this, the proxy won't update its internal state to match the animation frame
-        # set through SettingsCurrentCamera.
-        geomMeshFile = proxy.data.vray.GeomMeshFile
-        flipValue = 0 if geomMeshFile.anim_start != 0 else 1
-        vray.pluginUpdateFloat(exporterCtx.renderer, pluginName, 'anim_start', flipValue)
-        vray.pluginUpdateFloat(exporterCtx.renderer, pluginName, 'anim_start', geomMeshFile.anim_start)
+    settings_export.exportCurrentFrame(exporterCtx)
 
 
 def _getRenderMaskState(exporterCtx: ExporterContext):
@@ -379,7 +368,9 @@ class VRayRendererIprBase:
             # in IPR mode. Disable recursive invocations.
             VRayRendererIprBase._enableVraySceneWarning = False
 
-            if any([o for o in exporterCtx.sceneObjects if isObjectVrayScene(o)]):
+            # An object only becomes a V-Ray Scene through an update to it, or by being added
+            rescan = exporterCtx.fullExport or exporterCtx.allObjectsChanged
+            if any(isObjectVrayScene(o) for o in (exporterCtx.sceneObjects if rescan else exporterCtx.dgUpdatedObjects)):
                 debug.report('INFO', 'Changes to V-Ray Scene objects made during interactive rendering will be applied after rendering is restarted.')
                 wmgr.vrayscene_warning_shown = True
             VRayRendererIprBase._enableVraySceneWarning = True
@@ -498,6 +489,7 @@ class VRayRendererIprBase:
             cameraOnly = all(hasattr(u.id, "type") and (u.id.type == 'CAMERA' or u.id.type == 'PERSP') for u in exporterCtx.dg.updates)
             if not exporterCtx.fullExport and cameraOnly:
                 self.viewParams = exportViewportView(exporterCtx, self.viewParams, False)
+                view_export.ViewExporter(exporterCtx).exportProjectorViews()
 
             elif exporterCtx.fullExport or exporterCtx.dg.updates:
                 exporterCtx.syncSceneState()
@@ -521,6 +513,7 @@ class VRayRendererIprBase:
                 hasCameraUpdates = any(hasattr(u.id, "type") and u.id.type == 'CAMERA' for u in exporterCtx.dg.updates)
                 if hasCameraUpdates or exporterCtx.fullExport:
                     self.viewParams = exportViewportView(exporterCtx, self.viewParams, False)
+                view_export.ViewExporter(exporterCtx).exportProjectorViews()
 
                 _exportSettings(exporterCtx)
                 _exportWorld(exporterCtx)
@@ -575,7 +568,7 @@ class VRayRendererIprBase:
         settings.renderThreads = exporter.custom_thread_count if exporter.use_custom_thread_count=='FIXED' else -1
 
         updateEnabledComputeDevices(bpy.context)
-        self.renderer = vray.getMainRenderer(settings)
+        self.renderer = vray.getMainRenderer(settings, renderJob=False)
 
         if self.renderer == 0:
             from vray_blender.engine.render_engine import VRayRenderEngine

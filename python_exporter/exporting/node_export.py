@@ -5,25 +5,25 @@
 import bpy
 import mathutils
 import numpy as np
+from mathutils import Matrix, Vector
 
 from vray_blender.lib import export_utils, lib_utils
 from vray_blender.lib.attribute_types import CompatibleNonVrayNodes
 from vray_blender.lib.names import Names
 from vray_blender.lib.sys_utils import getPlacementPreviewTexturePath, getUvGridTexturePath
 from vray_blender.plugins import PLUGIN_MODULES, getPluginModule, getPluginAttr
-from vray_blender.exporting.plugin_tracker import TrackNode, getNodeTrackId, getObjTrackId
-from vray_blender.exporting.node_exporters.material_node_export import exportVRayNodeBRDFBump, exportVRayNodeShaderScript
+from vray_blender.exporting.plugin_tracker import ObjTracker, TrackNode, getNodeTrackId, getObjTrackId
+from vray_blender.exporting.node_exporters.material_node_export import exportVRayNodeShaderScript
 from vray_blender.exporting.node_exporters.uvw_node_export import exportVRayNodeUVWGenRandomizer, exportVRayNodeUVWMapping
 from vray_blender.nodes.tools import getLinkInfo, isVrayNode, isVraySocket, isCompatibleNode
-
-from vray_blender.exporting.tools import *
-from vray_blender.lib.defs import *
+from vray_blender.exporting.tools import (FarNodeLink, buildObjectSceneName, getExportedGroupNode, getFarNodeLink,
+                                          getLinkedFromSocket, getOutSocketSelector, getSceneNameOfObject,
+                                          getSourceLinkThroughReroutes, getVRayBaseSockType, isColorSocket,
+                                          isFloatSocket, isObjectVrayProxy, isUVWSocket, resolveNodeSocket)
+from vray_blender.lib.defs import AColor, AttrPlugin, ExporterContext, LinkInfo, NodeContext, PluginDesc
 from vray_blender import debug
-
 from vray_blender.vray_tools.vray_proxy import getProxyPreviewAppliedTransform
-
 from vray_blender.lib import plugin_utils
-from vray_blender.bin import VRayBlenderLib as vray
 
 def exportPluginWithStats(nodeCtx: NodeContext, plDesc: PluginDesc, trackPlugin = True) -> AttrPlugin:
 
@@ -101,14 +101,14 @@ def _exportVRayNodeImpl(nodeCtx: NodeContext, nodeLink: FarNodeLink):
         try:
             return cycles_export.exportCyclesNode(nodeCtx, nodeLink)
         except Exception as e:
-            debug.printError(f"Failed to export Cycles node '{node.name}' from material '{nodeCtx.material.name}'")
+            # Not every tree with Cycles nodes belongs to a material (lights, worlds).
+            owner = nodeCtx.material or nodeCtx.rootObj or nodeCtx.ntree
+            debug.printError(f"Failed to export Cycles node '{node.name}' from '{getattr(owner, 'name', '')}'")
             debug.printExceptionInfo(e)
             return AttrPlugin()
 
     # TODO Move all of the custom export functions into 'exportTreeNode' members of their plugin modules
     match node.bl_idname:
-        case "VRayNodeBRDFBump":
-            return exportVRayNodeBRDFBump(nodeCtx)
         case "VRayNodeMtlOSL":
             return exportVRayNodeShaderScript(nodeCtx)
         case "VRayPluginListHolder":
@@ -315,21 +315,16 @@ def _getGroupInputOverrideSocket(sock):
         boundary — it stops at the group node's input socket.
         Returns None if sock is not connected through a GroupInput.
     """
-    current = sock
-    while link := getFirstSocketLink(current):
-        fromNode = link.from_node
-        if fromNode.bl_idname == 'NodeReroute':
-            current = fromNode.inputs[0]
-            continue
-        if fromNode.bl_idname == 'NodeGroupInput':
-            groupNode = getGroupNode(fromNode)
-            if not groupNode:
-                return None
-            idx = next((i for i, s in enumerate(fromNode.outputs) if s == link.from_socket), None)
-            if idx is not None and idx < len(groupNode.inputs):
-                return groupNode.inputs[idx]
-            return None
-        break
+    link = getSourceLinkThroughReroutes(sock)
+    if link is None or link.from_node.bl_idname != 'NodeGroupInput':
+        return None
+    fromNode = link.from_node
+    groupNode = getExportedGroupNode(fromNode)
+    if not groupNode:
+        return None
+    idx = next((i for i, s in enumerate(fromNode.outputs) if s == link.from_socket), None)
+    if idx is not None and idx < len(groupNode.inputs):
+        return groupNode.inputs[idx]
     return None
 
 
@@ -699,7 +694,9 @@ def fillNodePluginDesc(exporterCtx: ExporterContext,
                        objTracker: ObjTracker,
                        geomPlugin = None,
                        hasValidGeometry: bool = True,
-                       instance: bpy.types.DepsgraphObjectInstance = None):
+                       instance: bpy.types.DepsgraphObjectInstance = None,
+                       mtlObj: bpy.types.Object = None):
+    """ 'mtlObj' is the object whose materials shade the Node, 'obj' by default. """
 
     if not hasValidGeometry or exporterCtx.isProxyExport:
         # Invalid geometry gets no materials, avoiding MtlDisplacement on empty geometry.
@@ -708,7 +705,7 @@ def fillNodePluginDesc(exporterCtx: ExporterContext,
     else:
         # Export empty material plugin(s) for the node. They will be filled in later by the
         # material export procedure
-        matPlugin = _exportObjMaterials(exporterCtx, obj, instance)
+        matPlugin = _exportObjMaterials(exporterCtx, mtlObj or obj, instance)
 
     assert matPlugin is not None, "Default material should be attached if the current material is invalid"
 
@@ -735,7 +732,16 @@ def fillNodePluginDesc(exporterCtx: ExporterContext,
         scenePath = getSceneNameOfObject(obj, scene)
 
     nodeDesc.setAttribute("scene_name", buildObjectSceneName(sceneName, scenePath, obj, exporterCtx))
-    if userAttributes := obj.vray.UserAttributes.getAsString():
+    # An instancer Node's attributes override those of the instanced objects' Nodes, so it gets no
+    # predefined ones - Cycles reads them from the instanced object.
+    referencedNames = frozenset() if geomPlugin else exporterCtx.referencedUserAttrNames
+    userAttributes = obj.vray.UserAttributes.getAsString(referencedNames)
+    objProperties = obj.vray.VRayObjectProperties
+    if objProperties.sss_surface_id and objProperties.use_surface:
+        # V-Ray has no plugin parameter for the SSS surface ID, it reads this predefined user attribute.
+        # It goes first, so the same attribute in the object's own user attributes wins.
+        userAttributes = ";".join(filter(None, (f"VRay_SSS_SurfaceID={objProperties.sss_surface_id}", userAttributes)))
+    if userAttributes:
         nodeDesc.setAttribute('user_attributes', userAttributes)
 
 
@@ -750,11 +756,12 @@ def exportNodePlugin(exporterCtx: ExporterContext,
                      tmOverride = None):
         """ Exports a V-Ray Node plugin for the specified geometry """
 
-        if tmOverride is None:
-            tmOverride = obj.matrix_world
-
         isInstance = (instance is not None)
-        tm = mathutils.Matrix() if (isInstancer or isInstance) else tmOverride
+        if isInstancer or isInstance:
+            tm = mathutils.Matrix()
+        else:
+            # A hidden object referenced by a plugin is exported too, and needs its transform worked out.
+            tm = exporterCtx.getWorldMatrix(obj) if (tmOverride is None) else tmOverride
 
         # Proxy objects must be rendered at the location of their preview meshes.
         if isObjectVrayProxy(obj) and obj.data.vray.GeomMeshFile and not isInstancer:
@@ -834,11 +841,6 @@ def _getObjectMaterials(obj: bpy.types.Object):
     return mtls
 
 
-def getTextureUVWGen(nodeCtx: NodeContext, sockNormal):
-    """ TODO: not implemented currently """
-    return AttrPlugin()
-
-
 ################ IN-PLACE values export ############################
 def _exportVRayNodeMultiSelect(nodeCtx: NodeContext, nodeLink: FarNodeLink) -> list[AttrPlugin]:
     node = nodeCtx.node
@@ -903,7 +905,7 @@ def _forwardExportSceneObject(nodeCtx: NodeContext, obj: bpy.types.Object, isGeo
         case "LIGHT":
             # If the object is light it won't be represented by a node,
             # so the name of the light plugin is given
-            bpyLight = bpy.types.Light(obj.data)
+            bpyLight = obj.data
             if bpyLight.vray:
                 pluginType = lib_utils.getLightPluginType(bpyLight)
                 pluginName = Names.object(obj)

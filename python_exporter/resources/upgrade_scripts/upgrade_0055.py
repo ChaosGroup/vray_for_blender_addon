@@ -21,9 +21,7 @@
 #
 # 3. Result Alpha now defaults to 1 instead of 0, so the result is opaque. Pinned back the same way.
 
-import bpy
-
-from vray_blender.utils.upgrade_scene import scopedForUpgrade
+from vray_blender.utils.upgrade_scene import scopedForUpgrade, vrayNodeTrees
 
 _NODE_TYPE = 'VRayNodeTexAColorOp'
 
@@ -34,21 +32,9 @@ _OLD_ALPHA_DEFAULT = 0.0
 # The order the input sockets are created in from version 55 on.
 _INPUT_ORDER = ('color_a', 'mult_a', 'color_b', 'mult_b', 'result_alpha')
 
-# Collections whose datablocks can own a V-Ray node tree.
-_TREE_OWNERS = ('materials', 'worlds', 'objects', 'lights', 'cameras', 'node_groups')
-
-
-def _trees(collections):
-    for name in _TREE_OWNERS:
-        for db in collections(getattr(bpy.data, name)):
-            # A node group is itself the tree; the others own one.
-            tree = db if isinstance(db, bpy.types.NodeTree) else getattr(db, 'node_tree', None)
-            if tree is not None:
-                yield tree
-
 
 def _colorOpNodes(collections):
-    for tree in _trees(collections):
+    for tree in vrayNodeTrees(collections):
         for node in tree.nodes:
             if node.bl_idname == _NODE_TYPE:
                 yield node

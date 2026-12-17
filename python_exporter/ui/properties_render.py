@@ -111,7 +111,7 @@ class VRAY_PT_Context(classes.VRayRenderPanel):
 
     def _drawRendererSelector(self, context: bpy.types.Context):
         """ Draw V-Ray-specific render engine/device selectors """
-        if context.engine == 'VRAY_RENDER_RT':
+        if pollEngine(context):
             layout = self.layout
             vrayExporter = context.scene.vray.Exporter
 
@@ -302,7 +302,7 @@ class VRAY_PT_Exporter(classes.VRayRenderPanel):
         layout.use_property_decorate = False
         vrayExporter = context.scene.vray.Exporter
 
-        if context.scene.render.engine == 'VRAY_RENDER_RT':
+        if pollEngine(context):
             if StartupConfig.debugUI:
                 boxDebug = layout.box()
                 boxDebug.label(text="Debug options")
@@ -333,7 +333,10 @@ class VRAY_PT_Exporter(classes.VRayRenderPanel):
         settingsImageSampler = context.scene.vray.SettingsImageSampler
         layout.prop(settingsImageSampler, 'progressive_effectsUpdate', text='Image Effects Update Freq.')
         layout.prop(settingsImageSampler, 'progressive_autoswitch_effectsresult', text='Autoswitch to Effects Result')
-        layout.prop(vrayExporter, 'image_to_blender')
+        row = layout.row()
+        # Blender needs the image in order to save it
+        row.enabled = vrayExporter.output_saver != 'BLENDER'
+        row.prop(vrayExporter, 'image_to_blender')
 
         layout.prop(vrayExporter, 'display_vfb_on_top', text='VFB Always On Top')
 
@@ -370,12 +373,6 @@ class VRAY_PT_GpuTextureOptions(classes.VRayRenderPanel):
         resizeTexRow = layout.row()
         resizeTexRow.prop(settingsRTEngine, "opencl_resizeTextures")
         resizeTexRow.enabled = not settingsRTEngine.out_of_core_textures
-        texSizeRow = layout.row()
-        texSizeRow.prop(settingsRTEngine, "opencl_texsize")
-        texSizeRow.enabled = settingsRTEngine.opencl_resizeTextures == "1" and not settingsRTEngine.out_of_core_textures
-        textureFormatRow = layout.row()
-        textureFormatRow.enabled = not settingsRTEngine.out_of_core_textures
-        textureFormatRow.prop(settingsRTEngine, "opencl_textureFormat")
         layout.prop(settingsRTEngine, "out_of_core_textures")
 
 
@@ -804,11 +801,11 @@ def getRegClasses():
         # Render
         VRAY_PT_Device,
         # Sampler
-        VRAY_PT_GpuTextureOptions,
         VRAY_PT_sampling_presets,
         VRAY_OT_add_sampling_preset,
         VRAY_PT_ImageSampler,
         VRAY_PT_BucketSize,
+        VRAY_PT_GpuTextureOptions,
 
         # GI
         VRAY_PT_GI,

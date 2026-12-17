@@ -172,11 +172,8 @@ def _pathWriteGuard(kind: str):
         per row). Via a flag the callback checks, not key access - that bypass is unsupported
         since Blender 5.0 and silently loses the write on a get/set property. """
     if kind == 'SCANNED':
-        # Via the registry: plugin modules load twice (bare name and package path) and the
-        # registered callback reads the PLUGIN_MODULES copy's globals.
-        from vray_blender.plugins import findPluginModule
-        if module := findPluginModule('BRDFScanned'):
-            return module.DisablePresetRead()
+        from vray_blender.plugins.BRDF.BRDFScanned import DisablePresetRead
+        return DisablePresetRead()
     return contextlib.nullcontext()
 
 

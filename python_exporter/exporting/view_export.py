@@ -14,7 +14,7 @@ from vray_blender.lib.blender_utils import isCamera
 from vray_blender.lib.camera_utils import ViewParams, Rect, Size, isOrthographicCamera, getRegionWidth, getRegionHeight
 from vray_blender.lib.camera_utils import applyCEResolutionLimits, applyCEResolutionLimitsSize
 from vray_blender.lib import camera_utils as ct
-from vray_blender.lib.defs import AttrPlugin, ExporterContext, ExporterBase, PluginDesc
+from vray_blender.lib.defs import AttrPlugin, ExporterContext, ExporterBase, PluginDesc, ViewSnapshot
 from vray_blender.lib.names import Names
 from vray_blender.plugins.settings.SettingsOutput import SettingsOutputExporter
 from vray_blender.exporting.plugin_tracker import getObjTrackId, log as trackerLog
@@ -78,6 +78,18 @@ def cameraSceneName(cameraObj):
     return cameraObj.name if cameraObj is not None else RENDER_CAMERA_BASE_NAME
 
 
+def _getVfbSelectedCamera(ctx: ExporterContext):
+    """ The camera the VFB IPR is locked to from the VFB dropdown, or None to follow the viewport.
+        Always None outside VFB IPR.
+    """
+    if not ctx.iprVFB:
+        return None
+
+    # Function-local import to avoid an import cycle with the engine package.
+    from vray_blender.engine.renderer_ipr_vfb import VRayRendererIprVfb
+    return VRayRendererIprVfb.getSelectedCameraObject()
+
+
 def getActiveCamera(ctx: ExporterContext):
     """ Return the view-local camera, if active. Otherwise return the scene camera.
         NOTE: The view camera is not necessarily of type Camera, may be any object.
@@ -86,6 +98,12 @@ def getActiveCamera(ctx: ExporterContext):
     # this override set, so the scene's own (already switched) camera must not win here.
     if ctx.cameraOverride is not None:
         return ctx.cameraOverride
+
+    if lockedCamera := _getVfbSelectedCamera(ctx):
+        return lockedCamera
+
+    if (viewSnapshot := ctx.viewSnapshot) and viewSnapshot.camera:
+        return viewSnapshot.camera
 
     if ctx.uiRegionContext:
         view3d = ctx.uiRegionContext.view3d
@@ -157,6 +175,7 @@ class ViewExporter(ExporterBase):
             if exportedViewParams := self._exportProdCamera(cameraObj, viewParams, camerasOnly):
                 perCameraViewParams[cameraName] = exportedViewParams
             self.exportProgress.update(self.engine)
+        self.exportProjectorViews()
         # The active camera settings have been exported to a dedicated set of
         # camera plugins with the RENDER_CAMERA_BASE_NAME scene name. Tell V-Ray
         # to use it for the actual rendering.
@@ -211,12 +230,48 @@ class ViewExporter(ExporterBase):
             cameraTracker.forget(objTrackId)
 
 
+    def exportProjectorViews(self):
+        """ Export a RenderView for each camera a UVWGenProjection projects from. See
+            uvw_node_export.exportVRayNodeUVWMapping, which links it. The RenderView
+            does not affect the render settings.
+        """
+        cameras = {trackId: obj for trackId, obj in self.referencedObjects.items() if obj.type == 'CAMERA'}
+
+        if self.interactive:
+            # A camera-only IPR update skips the reference prepass, so also re-export the projectors
+            # the updated cameras already own.
+            for update in self.dg.updates:
+                obj = update.id
+                if isinstance(obj, bpy.types.Object) and (obj.type == 'CAMERA'):
+                    trackId = getObjTrackId(obj)
+                    if Names.projectorView(obj) in self.cameraTracker.getPlugins(trackId):
+                        cameras.setdefault(trackId, obj)
+
+        for trackId, cameraObj in cameras.items():
+            viewParams = self._getProdViewParams(cameraObj.evaluated_get(self.dg))
+            pluginName = Names.projectorView(cameraObj)
+
+            viewDesc = PluginDesc(pluginName, "RenderView")
+            viewDesc.setAttribute("transform", viewParams.renderView.tm)
+            viewDesc.setAttribute("fov", viewParams.renderView.fov)
+            viewDesc.setAttribute("orthographic", viewParams.renderView.ortho)
+            viewDesc.setAttribute("orthographicWidth", viewParams.renderView.ortho_width)
+            viewDesc.setAttribute("ortho_adjust_to_scene", False)
+            viewDesc.setAttribute("dont_affect_settings", True)
+            export_utils.exportPlugin(self, viewDesc)
+
+            self.cameraTracker.trackPlugin(trackId, pluginName)
+
+
     def _exportProdCamera(self, camera: bpy.types.Camera, prevViewParams: ViewParams = None,
                           camerasOnly = False):
         """ Exports the camera in the selected mode ( normal or bake ) """
         assert not self.viewport, "Method shouldn't be called for viewport renders"
 
-        viewParams: ViewParams = self._getProdViewParams(camera)
+        if (viewSnapshot := self.viewSnapshot) and not viewSnapshot.isCameraView:
+            viewParams = self._getProdViewportViewParams(viewSnapshot)
+        else:
+            viewParams = self._getProdViewParams(camera)
 
         if self._isActiveCamera(viewParams.cameraObject):
             if not camerasOnly:
@@ -375,8 +430,7 @@ class ViewExporter(ExporterBase):
 
         aperturePath = vrayCamera.CameraPhysical.bmpaperture_tex_path
         distortionPath = vrayCamera.CameraPhysical.distortion_tex_path
-        if aperturePath or distortionPath:
-            uvwgen = _exportCameraDefaultUVWGen(self)
+        uvwgen = _exportCameraDefaultUVWGen(self) if aperturePath or distortionPath else None
         apertureTex = export_utils.exportRenderMaskBitmap(self, aperturePath, uvwgen, pluginName+"|aperture") if aperturePath else AttrPlugin()
         plDesc.setAttribute("bmpaperture_tex", apertureTex)
         distortionTex = export_utils.exportRenderMaskBitmap(self, distortionPath, uvwgen, pluginName+"|distortion") if distortionPath else AttrPlugin()
@@ -505,7 +559,10 @@ class ViewExporter(ExporterBase):
         viewParams = ViewParams()
         region3d = self.uiRegionContext.region3d
 
-        if region3d.view_perspective == 'CAMERA':
+        if _getVfbSelectedCamera(self) is not None:
+            # Locked from the VFB dropdown: render that camera whatever the viewport shows.
+            viewParams = self._getProdViewParams(self.activeCamera)
+        elif region3d.view_perspective == 'CAMERA' and self.activeCamera:
 
             if self.viewport:
                 self._fillViewFromCameraViewport(viewParams)
@@ -574,6 +631,35 @@ class ViewExporter(ExporterBase):
         return viewParams
 
 
+    def _getProdViewportViewParams(self, view: ViewSnapshot):
+        """ The 3D view as the VFB IPR renders it for "Viewport", at the scene's render resolution.
+            Built like _fillViewFromScene(), but from the copy of the view (see ViewSnapshot).
+        """
+        DEFAULT_SENSOR_WIDTH = 36.0 # This value is hardcoded in Blender
+
+        viewParams = ViewParams()
+        self._fillRenderSizeFromScene(viewParams)
+
+        if view.isOrtho:
+            viewParams.renderView.ortho_width = view.viewDistance * DEFAULT_SENSOR_WIDTH / view.lens
+        else:
+            viewParams.renderView.fov = ct.fov(DEFAULT_SENSOR_WIDTH, view.lens)
+            viewParams.renderView.clip_start = view.clipStart
+            viewParams.renderView.clip_end = view.clipEnd
+
+        ct.aspectCorrectForFovOrtho(viewParams)
+
+        viewParams.renderView.ortho = view.isOrtho
+        viewParams.renderView.clipping = not view.isOrtho
+        viewParams.renderView.tm = view.viewMatrix.inverted()
+        viewParams.isCameraView = False
+        viewParams.calcRenderSizes(regionRender=False)
+
+        # Renders through the active camera's slot, so that SettingsOutput is exported for it.
+        viewParams.cameraObject = self.activeCamera
+        return viewParams
+
+
     def _getBakeViewParams(self):
         viewParams: ViewParams = self._getViewFromBakeSettings()
         viewParams.usePhysicalCamera = False
@@ -628,8 +714,6 @@ class ViewExporter(ExporterBase):
 
         ct.aspectCorrectForFovOrtho(viewParams)
 
-        # In VFB IPR a free-navigation (non-camera) view renders the full view; the viewport
-        # render border must not crop it. The crop still applies for viewport IPR.
         if view3d.use_render_border and not self.iprVFB:
             ct.setRegionBorder(viewParams, ct.getView3dRenderBorder(view3d))
             viewParams.crop = True
@@ -865,7 +949,7 @@ class ViewExporter(ExporterBase):
 
 
     def _getViewFromBakeSettings(self):
-        assert self.bake, "This method should only be called in bake mode"""
+        assert self.bake, "This method should only be called in bake mode"
         activeItem = self.vrayScene.BatchBake.active_item
 
         viewParams = ViewParams()
@@ -906,7 +990,7 @@ class ViewExporter(ExporterBase):
             filmWidth *= cameraParams.zoom # Applying the viewport zoom factor.
         else:
             aspect = float(viewParams.renderSize.w) / float(viewParams.renderSize.h)
-            if aspect < 1.0:
+            if ct.getCameraSensorFit(cameraParams.sensorFit, aspect, 1.0) == 'VERTICAL':
                 filmWidth *= aspect
 
         # Orthographic view doesn't work with DoF and for that "focus_distance"

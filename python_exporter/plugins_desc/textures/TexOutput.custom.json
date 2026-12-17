@@ -16,6 +16,14 @@
             }
         },
         {
+            "attr": "color_offset",
+            "ui": {
+                "min": -1000.0,
+                "soft_min": -1.0,
+                "soft_max": 1.0
+            }
+        },
+        {
             "attr": "alpha_mult",
             "ui": {
                 "soft_min": 0.0,
@@ -51,7 +59,8 @@
                         "label": "Clamp"
                     },
                     {
-                        "name": "bump_amount"
+                        "name": "bump_amount",
+                        "active": {"cond": "plugins.texture.TexOutput.isCpuEngine"}
                     },
                     {
                         "layout": "ROLLOUT",

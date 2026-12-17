@@ -7,7 +7,8 @@ __all__ = []
 
 
 def getRegModules():
-    from vray_blender.utils import cosmos_handler, cosmos_variants, utils_bake, fur_preview, splat_preview, update_checker
+    from vray_blender.utils import cosmos_handler, cosmos_variants, utils_bake, fur_preview, splat_preview, \
+        splat_select, proxy_anim_preview, update_checker, enmesh_overlay, enmesh_tweak
     return (
         cosmos_handler,
         # Registers panels parented to VRAY_PT_VRayProxy and VRAY_PT_npanel. This package is
@@ -16,7 +17,11 @@ def getRegModules():
         utils_bake,
         fur_preview,
         splat_preview,
-        update_checker
+        splat_select,
+        proxy_anim_preview,
+        update_checker,
+        enmesh_overlay,
+        enmesh_tweak
     )
 
 

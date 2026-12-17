@@ -61,7 +61,10 @@
         {
             "attr": "shadowRadius",
             "subtype": "ANGLE",
-            "precision": 7
+            "precision": 7,
+            "ui": {
+                "display_name": "Shadow Radius"
+            }
         },
         {
             "attr": "shadowRadius_tex",
@@ -101,6 +104,78 @@
             }
         },
         {
+            "attr": "barnDoor",
+            "ui": {
+                "display_name": "Barn Door"
+            }
+        },
+        {
+            "attr": "barnDoorLeft",
+            "ui": {
+                "display_name": "Barn Door Left"
+            }
+        },
+        {
+            "attr": "barnDoorRight",
+            "ui": {
+                "display_name": "Barn Door Right"
+            }
+        },
+        {
+            "attr": "barnDoorTop",
+            "ui": {
+                "display_name": "Barn Door Top"
+            }
+        },
+        {
+            "attr": "barnDoorBottom",
+            "ui": {
+                "display_name": "Barn Door Bottom"
+            }
+        },
+        {
+            "attr": "useDecayRegions",
+            "ui": {
+                "display_name": "Use Decay Regions"
+            }
+        },
+        {
+            "attr": "startDistance1",
+            "ui": {
+                "display_name": "Start Distance 1"
+            }
+        },
+        {
+            "attr": "endDistance1",
+            "ui": {
+                "display_name": "End Distance 1"
+            }
+        },
+        {
+            "attr": "startDistance2",
+            "ui": {
+                "display_name": "Start Distance 2"
+            }
+        },
+        {
+            "attr": "endDistance2",
+            "ui": {
+                "display_name": "End Distance 2"
+            }
+        },
+        {
+            "attr": "startDistance3",
+            "ui": {
+                "display_name": "Start Distance 3"
+            }
+        },
+        {
+            "attr": "endDistance3",
+            "ui": {
+                "display_name": "End Distance 3"
+            }
+        },
+        {
             "attr": "decay_near_start",
             "ui": {
                 "spin_step": 0.01
@@ -108,6 +183,7 @@
         },
         {
             "attr": "decay_near_end",
+            "default": 2.0,
             "ui": {
                 "spin_step": 0.01
             }
@@ -140,6 +216,7 @@
             "subtype": "ANGLE",
             "precision": 7,
             "ui": {
+                "display_name": "Cone Angle",
                 "spin_step": 0.1,
                 "min": 0.0174533
             }
@@ -151,6 +228,7 @@
             "subtype": "ANGLE",
             "precision": 7,
             "ui": {
+                "display_name": "Penumbra Angle",
                 "spin_step": 0.1
             }
         },
@@ -162,6 +240,18 @@
             "update": "onUpdateAttribute",
             "options": {
                 "derived": true
+            }
+        },
+        {
+            "attr": "falloffType",
+            "ui": {
+                "display_name": "Falloff Type"
+            }
+        },
+        {
+            "attr": "areaSpeculars",
+            "ui": {
+                "display_name": "Area Speculars"
             }
         },
         {

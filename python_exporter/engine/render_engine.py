@@ -14,11 +14,12 @@ from vray_blender.engine.zmq_process import ZMQProcess
 from vray_blender.lib import command_line
 from vray_blender.lib.defs import UIRegionContext
 from vray_blender.nodes.utils import tagRedrawPropertyEditor, tagRedrawViewport
+from vray_blender.lib.engine_utils import VRAY_RENDER_ENGINE
 from vray_blender import debug
 
 
 class VRayRenderEngine(bpy.types.RenderEngine):
-    bl_idname = 'VRAY_RENDER_RT'
+    bl_idname = VRAY_RENDER_ENGINE
     bl_label = "V-Ray"
 
     # Render engine supports being used for rendering previews of materials, lights and worlds
@@ -32,7 +33,8 @@ class VRayRenderEngine(bpy.types.RenderEngine):
     bl_use_texture_preview = False
 
     # Only has an effect while bl_use_postprocess is enabled, despite its description.
-    bl_use_image_save = not bpy.app.background
+    # engine.syncImageSaveFlag() turns it on for scenes saved by Blender.
+    bl_use_image_save = False
 
     # There can be only one of each type of renderer active at any one time.
     prodRenderer = None
@@ -273,7 +275,7 @@ class VRayRenderEngine(bpy.types.RenderEngine):
         if events.isBlendFileLoading():
             return
 
-        if not scene.vray.Exporter.image_to_blender:
+        if not scene.vray.Exporter.imageToBlender():
             return
 
         self.register_pass(scene, viewLayer, "Combined", 4, "RGBA", "COLOR")

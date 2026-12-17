@@ -1,6 +1,6 @@
 
 {
-    "Desciption" : "TexVolumeFloatSampler",
+    "Description" : "TexVolumeFloatSampler",
     "ID" : "TexVolumeFloatSampler",
     "Name" : "Volume Float Sampler",
     "Parameters" : 

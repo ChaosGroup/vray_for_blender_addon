@@ -6,13 +6,13 @@
 bl_info = {
     "name"        : "V-Ray For Blender",
     "author"      : "Chaos Software",
-    "blender"     : (5, 0), # this should be the earliest version currently supported by the plugin
+    "blender"     : (5, 0, 0), # this should be the earliest version currently supported by the plugin
     "location"    : "Info header, render engine menu",
     "description" : "V-Ray render engine integration",
     "doc_url"     : "https://documentation.chaos.com/space/VBLD",
     "tracker_url" : "https://support.chaos.com/hc/en-us/requests/new",
     "category"    : "Render",
-    "version"     : ("7", "40", "02")
+    "version"     : ("7", "50", "00")
 }
 
 # A monotonically increasing number used to identify points at which an upgrade to the scene data
@@ -21,11 +21,11 @@ bl_info = {
 # the current value with the value in a loaded scene and determine which upgrade scripts should
 # be run.
 # Numbers 0 and 1 are reserved for the scene versions before the upgrade number feature was introduced
-UPGRADE_NUMBER = 60
+UPGRADE_NUMBER = 69
 
 try:
     import numpy as np
-except:
+except Exception:
     import platform, sys
     if platform.machine() == "x86_64" and sys.platform == "darwin":
         import ensurepip
@@ -34,7 +34,7 @@ except:
         from importlib.metadata import version
         try:
             oldNumpyVersion = version("numpy")
-        except:
+        except Exception:
             oldNumpyVersion = "1.26.4"
         import subprocess
         subprocess.check_call([sys.executable, "-m", "pip", "uninstall", "-y", "numpy"])
@@ -93,16 +93,15 @@ def initVRay():
     logDir = getV4BTempDir()
     os.makedirs(logDir, exist_ok=True)
 
-    # Therе may be multiple copies of Blender running. On the other hand, we want to keep
+    # There may be multiple copies of Blender running. On the other hand, we want to keep
     # the number of existing log files under control, so a unique name per session is not
     # an option.
     # The policy implemented below will try to find the first available name from a set of
     # well-known names.
-    success = False
     fileName = "vray_blender.log"
     attempt = 1
 
-    while not success:
+    while True:
         logFile = os.path.join(logDir, fileName)
         try:
             if os.path.exists(logFile):
@@ -111,7 +110,7 @@ def initVRay():
                     # If it is, this means that we need to try the next name.
                     pass
 
-            success  = True
+            break
         except OSError:
             # File locked, try next name
             fileName = f"vray_blender_{attempt}.log"

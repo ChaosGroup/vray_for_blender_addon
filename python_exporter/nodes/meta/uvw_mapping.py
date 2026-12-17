@@ -4,15 +4,13 @@
 
 import bpy
 from vray_blender import plugins
-from vray_blender.exporting.tools import getActiveOutputFarNodeLinks
-from vray_blender.exporting.update_tracker import UpdateTracker, UpdateFlags, UpdateTarget
+from vray_blender.exporting.update_tracker import UpdateTracker
 from vray_blender.lib import draw_utils
 from vray_blender.ui import classes
 
 from vray_blender.lib.mixin import VRayNodeBase
 from vray_blender.lib.names import syncObjectUniqueName
 from vray_blender.nodes import utils as NodeUtils, sockets as SocketUtils, links as NodeLinks
-from vray_blender.nodes.nodes import vrayNodeUpdate
 
 def _getMappingPluginType(self: bpy.types.Node):
     match self.mapping_node_type:
@@ -39,12 +37,23 @@ def _addMappingInputSockets(self: bpy.types.Node):
 
 def _mappingTypeUpdate(self: bpy.types.Node, context: bpy.types.Context):
 
+    # Inputs the new mapping type shares with the old one (e.g. uvw_transform) are relinked below
+    linkSources = {sock.vray_attr: sock.links[0].from_socket for sock in self.inputs if sock.is_linked}
+
     for sock in self.inputs:
         self.inputs.remove(sock)
 
     # Order is important. Set plugin type first, as sockets will be added for the currently
     _addMappingInputSockets(self)
     self.vray_plugin = _getMappingPluginType(self)
+
+    for sock in self.inputs:
+        if fromSocket := linkSources.get(sock.vray_attr):
+            self.id_data.links.new(fromSocket, sock)
+
+    # The node's plugin changed, which neither a property update nor a topology change reports
+    from vray_blender.preview.thumbs import service as thumbService
+    thumbService.invalidateNode(self)
 
     # Tag the parent nodetree as updated, because the effective topology of the tree has changed
     # when the node's underlying plugin has changed.

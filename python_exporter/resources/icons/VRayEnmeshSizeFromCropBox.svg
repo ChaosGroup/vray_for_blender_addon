@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Size from Crop Box: the crop box, with the dimension lines of the size the tiles take from it. Drawn on a 16 x 16 pixel grid, so that it stays sharp at the size Blender shows it. -->
+<svg version="1.1" xmlns="http://www.w3.org/2000/svg" x="0px" y="0px" viewBox="0 0 32 32" xml:space="preserve" shape-rendering="crispEdges">
+	<path fill="#FFFFFF" d="M0,0 H22 V2 H0 Z M28,0 H30 V2 H28 Z M0,2 H22 V4 H0 Z M26,2 H32 V4 H26 Z M0,4 H4 V6 H0 Z M18,4 H22 V6 H18 Z M28,4 H30 V6 H28 Z M0,6 H4 V8 H0 Z M18,6 H22 V8 H18 Z M28,6 H30 V8 H28 Z M0,8 H4 V10 H0 Z M18,8 H22 V10 H18 Z M28,8 H30 V10 H28 Z M0,10 H4 V12 H0 Z M18,10 H22 V12 H18 Z M28,10 H30 V12 H28 Z M0,12 H4 V14 H0 Z M18,12 H22 V14 H18 Z M28,12 H30 V14 H28 Z M0,14 H4 V16 H0 Z M18,14 H22 V16 H18 Z M28,14 H30 V16 H28 Z M0,16 H4 V18 H0 Z M18,16 H22 V18 H18 Z M28,16 H30 V18 H28 Z M0,18 H22 V20 H0 Z M26,18 H32 V20 H26 Z M0,20 H22 V22 H0 Z M28,20 H30 V22 H28 Z M2,26 H4 V28 H2 Z M18,26 H20 V28 H18 Z M0,28 H22 V30 H0 Z M2,30 H4 V32 H2 Z M18,30 H20 V32 H18 Z"/>
+</svg>

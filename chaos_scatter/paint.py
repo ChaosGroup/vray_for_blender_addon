@@ -219,11 +219,13 @@ class CSCATTER_OT_cluster_remove_layer(bpy.types.Operator):
         return {'FINISHED'}
 
 
-class CSCATTER_OT_cluster_layer_model_add(bpy.types.Operator):
-    bl_idname = "chaos_scatter.cluster_layer_model_add"
-    bl_label = "Add Model To Layer"
-    bl_description = "Add a model slot to the active layer's model subset"
-    bl_options = {'REGISTER', 'UNDO'}
+class CSCATTER_OT_cluster_layer_model_toggle(bpy.types.Operator):
+    bl_idname = "chaos_scatter.cluster_layer_model_toggle"
+    bl_label = "Toggle Layer Model"
+    bl_description = "Add this model to the active layer, or remove it from the layer"
+    bl_options = {'REGISTER', 'UNDO', 'INTERNAL'}
+
+    model_index: bpy.props.IntProperty(options = {'HIDDEN'})
 
     @classmethod
     def poll(cls, context):
@@ -237,35 +239,13 @@ class CSCATTER_OT_cluster_layer_model_add(bpy.types.Operator):
         obj = _activeScatter(context)
         cs = obj.chaos_scatter
         layer = cs.clusters.layers[cs.clusters.layers_active_index]
-        layer.models.add().model_index = 0
-        layer.models_active_index = len(layer.models) - 1
+        for i, item in enumerate(layer.models):
+            if item.model_index == self.model_index:
+                layer.models.remove(i)
+                break
+        else:
+            layer.models.add().model_index = self.model_index
         recompute.markDirty(obj)
-        return {'FINISHED'}
-
-
-class CSCATTER_OT_cluster_layer_model_remove(bpy.types.Operator):
-    bl_idname = "chaos_scatter.cluster_layer_model_remove"
-    bl_label = "Remove Model From Layer"
-    bl_description = "Remove the active model slot from the active layer's model subset"
-    bl_options = {'REGISTER', 'UNDO'}
-
-    @classmethod
-    def poll(cls, context):
-        obj = _activeScatter(context)
-        if obj is None:
-            return False
-        clusters = obj.chaos_scatter.clusters
-        return 0 <= clusters.layers_active_index < len(clusters.layers)
-
-    def execute(self, context):
-        obj = _activeScatter(context)
-        cs = obj.chaos_scatter
-        layer = cs.clusters.layers[cs.clusters.layers_active_index]
-        i = layer.models_active_index
-        if 0 <= i < len(layer.models):
-            layer.models.remove(i)
-            layer.models_active_index = min(i, len(layer.models) - 1)
-            recompute.markDirty(obj)
         return {'FINISHED'}
 
 
@@ -485,6 +465,10 @@ class CSCATTER_OT_paint_cluster(_PaintModalMixin, bpy.types.Operator):
         for tIdx, _triIdx, _u, _v, worldHit in points:
             local = self._targets[tIdx].worldInv @ worldHit
             byTarget.setdefault(tIdx, []).extend((local.x, local.y, local.z))
+        # Each stroke stacks above every earlier one in the layer, so the last stroke wins, as in
+        # V-Ray for SketchUp. With one shared sublayer an erase (odd index) always beat a later
+        # paint over the same spot. One drag over several targets is still one stroke.
+        subLayer = max((s.sub_layer for s in layer.strokes), default=-1) + 1
         for tIdx, xyzFlat in byTarget.items():
             blob, n = utils.encodeStrokePoints(xyzFlat)
             stroke = layer.strokes.add()
@@ -492,7 +476,7 @@ class CSCATTER_OT_paint_cluster(_PaintModalMixin, bpy.types.Operator):
             # and params.buildClusterArrays both read it as storage-space.
             stroke.target_index = self._targets[tIdx].itemIndex
             stroke.erase = clusters.paint_erase
-            stroke.sub_layer = clusters.paint_sub_layer
+            stroke.sub_layer = subLayer
             stroke.radius = clusters.paint_radius
             stroke.num_points = n
             stroke.points_blob = blob
@@ -572,8 +556,7 @@ class CSCATTER_OT_paint_instances(_PaintModalMixin, bpy.types.Operator):
 _CLASSES = (
     CSCATTER_OT_cluster_add_layer,
     CSCATTER_OT_cluster_remove_layer,
-    CSCATTER_OT_cluster_layer_model_add,
-    CSCATTER_OT_cluster_layer_model_remove,
+    CSCATTER_OT_cluster_layer_model_toggle,
     CSCATTER_OT_cluster_clear_strokes,
     CSCATTER_OT_instance_clear,
     CSCATTER_OT_paint_cluster,

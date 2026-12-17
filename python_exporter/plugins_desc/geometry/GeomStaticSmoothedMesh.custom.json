@@ -8,6 +8,20 @@
             "default" : true
         },
         {
+            "attr": "edge_length_world",
+            "default": 0.04,
+            "desc": "Maximum edge length of the sub-triangles in scene units, used when 'View dependent' is off",
+            "type": "FLOAT",
+            "options": {
+                "derived": true
+            },
+            "ui": {
+                "display_name": "Edge length",
+                "min": 0.0,
+                "quantityType": "distance"
+            }
+        },
+        {
             "attr": "static_subdiv",
             "default": "1",
             "type": "ENUM",
@@ -104,7 +118,12 @@
                                 "name": "view_dep"
                             },
                             {
-                                "name": "edge_length"
+                                "name": "edge_length",
+                                "visible": { "cond": "::view_dep=1" }
+                            },
+                            {
+                                "name": "edge_length_world",
+                                "visible": { "cond": "::view_dep=0" }
                             },
                             {
                                 "name": "max_subdivs"

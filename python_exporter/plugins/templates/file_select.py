@@ -4,6 +4,7 @@
 
 import bpy
 
+from vray_blender.lib import path_utils
 from vray_blender.lib.blender_utils import getPinnedDataFromEditorContext
 from vray_blender.nodes.utils import getNodeOfPropGroup
 from vray_blender.operators import VRAY_OT_FileSelect
@@ -21,8 +22,9 @@ class TemplateFileSelect(common.VRayUITemplate):
            bound_property: the name of the property to receive the resulting file path
            obj_type: The type of the file path property holder. Can be one of:
             - shader_node  :for all shader tree nodes and lights without node trees
+            - object_props :for plugin property groups on the object itself (obj.vray.<plugin>)
             - camera
-            - settings 
+            - settings
     """
 
     def draw(self, layout: bpy.types.UILayout, context: bpy.types.Context, 
@@ -84,10 +86,14 @@ class TemplateFileSelect(common.VRayUITemplate):
                     op.object_name = ctxObject.name
                     op.selector_name = node.name
 
+            case "object_props":
+                op.object_name = propGroup.id_data.name
+                op.object_type = objType
+
             case "camera":
                 op.object_name = context.camera.name
                 op.object_type = objType
-                
+
             case "settings":
                 op.selector_name = pluginModule.ID
                 op.object_type = objType
@@ -105,7 +111,10 @@ class TemplateFileSelect(common.VRayUITemplate):
 
 
 def onFileSelected(op: bpy.types.Operator, filepath: str):
-        
+
+    if op.relative_path and (relativePath := path_utils.tryGetRelativePath(filepath)) is not None:
+        filepath = relativePath
+
     propGroup = ""
 
     match op.object_type:
@@ -132,6 +141,9 @@ def onFileSelected(op: bpy.types.Operator, filepath: str):
         case "object":
             object = bpy.data.objects[op.object_name].vray.ntree.nodes[op.selector_name]
             propGroup = getattr(object, op.plugin_type)
+
+        case "object_props":
+            propGroup = getattr(bpy.data.objects[op.object_name].vray, op.plugin_type)
 
         case "camera":
             camera = bpy.data.cameras[op.object_name]

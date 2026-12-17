@@ -42,5 +42,7 @@ def exportTreeNode(nodeCtx: NodeContext):
     nodeCtx.exporterCtx.emissiveMaterials.append((pluginName, 'channels', node.name, nodeCtx.material.name))
 
     commonNodesExport.exportNodeTree(nodeCtx, pluginDesc, skippedSockets=(sockOpacity.vray_attr,))
+    # Without doubleSided the back side is black for GI even when it emits on back side (as in V-Ray for Maya).
+    pluginDesc.setAttribute("doubleSided", propGroup.emitOnBackSide)
     return commonNodesExport.exportPluginWithStats(nodeCtx, pluginDesc)
 

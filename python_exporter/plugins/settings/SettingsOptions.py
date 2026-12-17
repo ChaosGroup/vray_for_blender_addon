@@ -5,7 +5,6 @@
 
 import bpy, os
 
-from vray_blender.engine.renderer_ipr_viewport import VRayRendererIprViewport
 from vray_blender.lib.defs import ExporterContext
 from vray_blender.lib import export_utils
 from vray_blender.lib import plugin_utils
@@ -33,7 +32,7 @@ def exportCustom(ctx: ExporterContext, pluginDesc):
             pluginDesc.setAttribute(key, getattr(propGroup, key))
 
     if bpy.app.background:
-        threadPriority = os.getenv("VRAY_BLENDER_HEADLESS_THREAD_PRIORITY", 0)
+        threadPriority = os.getenv("VRAY_BLENDER_HEADLESS_THREAD_PRIORITY", "0")
     else:
         threadPriority = 2 if bpy.context.scene.vray.Exporter.lower_thread_priority else 1
     pluginDesc.setAttribute("misc_lowThreadPriority", threadPriority)
@@ -46,3 +45,9 @@ def exportCustom(ctx: ExporterContext, pluginDesc):
 
 def widgetDrawMaxMipmapResolution(context: bpy.types.Context, layout, propGroup, widgetAttr):
     layout.prop(context.scene.vray.SettingsTextureCache, "max_mipmap_resolution")
+
+
+def widgetDrawGaussianSplats(context: bpy.types.Context, layout, propGroup, widgetAttr):
+    settingsGaussianSplats = context.scene.vray.SettingsGaussianSplats
+    layout.prop(settingsGaussianSplats, "filtering")
+    layout.prop(settingsGaussianSplats, "decodeFromSRGB")

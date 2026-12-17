@@ -290,6 +290,201 @@
                     }
                 }
             }
+        },
+        {
+            "attr": "moon_size_multiplier",
+            "ui": {
+                "soft_max": 10.0
+            }
+        },
+        {
+            "attr": "moon_direct_intensity_multiplier",
+            "ui": {
+                "soft_max": 20.0
+            }
+        },
+        {
+            "attr": "moon_indirect_intensity_multiplier",
+            "ui": {
+                "soft_max": 20.0
+            }
+        },
+        {
+            "attr": "moon_glow_multiplier",
+            "ui": {
+                "soft_max": 2.0
+            }
+        },
+        {
+            "attr": "stars_size_multiplier",
+            "ui": {
+                "soft_max": 6.0
+            }
+        },
+        {
+            "attr": "stars_direct_intensity_multiplier",
+            "ui": {
+                "soft_max": 20.0
+            }
+        },
+        {
+            "attr": "stars_indirect_intensity_multiplier",
+            "ui": {
+                "soft_max": 20.0
+            }
+        },
+        {
+            "attr": "stars_milkyway_multiplier",
+            "ui": {
+                "soft_max": 20.0
+            }
+        },
+        {
+            "attr": "stars_latitude",
+            "update": "onLocationTimeUpdate",
+            "default": 51.4779
+        },
+        {
+            "attr": "stars_longitude",
+            "update": "onLocationTimeUpdate",
+            "default": 0.0
+        },
+        {
+            "attr": "stars_date_day",
+            "update": "onLocationTimeUpdate",
+            "subtype": "NONE"
+        },
+        {
+            "attr": "stars_date_month",
+            "update": "onLocationTimeUpdate",
+            "default": 7,
+            "subtype": "NONE"
+        },
+        {
+            "attr": "stars_date_year",
+            "update": "onLocationTimeUpdate",
+            "subtype": "NONE"
+        },
+        {
+            "attr": "stars_time_hours",
+            "update": "onLocationTimeUpdate",
+            "default": 12,
+            "subtype": "NONE"
+        },
+        {
+            "attr": "stars_time_minutes",
+            "update": "onLocationTimeUpdate",
+            "subtype": "NONE"
+        },
+        {
+            "attr": "stars_time_seconds",
+            "update": "onLocationTimeUpdate",
+            "subtype": "NONE"
+        },
+        {
+            "attr": "stars_time_zone",
+            "update": "onLocationTimeUpdate"
+        },
+        {
+            "attr": "stars_time_zone_menu",
+            "desc": "Standard time zone of the location. Turn on Daylight Saving for summer time",
+            "type": "ENUM",
+            "default": "0",
+            "items": [
+                ["-12",   "(UTC-12:00) Baker Island, Howland Island",                 "International Date Line West"],
+                ["-11",   "(UTC-11:00) Pago Pago, Niue, Midway",                      "American Samoa, Niue, Midway Atoll"],
+                ["-10",   "(UTC-10:00) Honolulu, Papeete, Rarotonga",                 "Hawaii, Tahiti, Cook Islands"],
+                ["-9.5",  "(UTC-09:30) Marquesas Islands",                            "French Polynesia: Marquesas Islands"],
+                ["-9",    "(UTC-09:00) Anchorage, Juneau",                            "Alaska"],
+                ["-8",    "(UTC-08:00) Los Angeles, San Francisco, Seattle, Vancouver, Tijuana", "Pacific Time"],
+                ["-7",    "(UTC-07:00) Denver, Phoenix, Calgary, Edmonton",          "Mountain Time"],
+                ["-6",    "(UTC-06:00) Chicago, Dallas, Mexico City, Winnipeg, Guatemala", "Central Time, Central America"],
+                ["-5",    "(UTC-05:00) New York, Washington, Toronto, Havana, Bogota, Lima", "Eastern Time, Colombia, Peru"],
+                ["-4",    "(UTC-04:00) Halifax, Caracas, La Paz, Santiago, Santo Domingo", "Atlantic Time, Venezuela, Bolivia, Chile"],
+                ["-3.5",  "(UTC-03:30) St. John's",                                   "Newfoundland"],
+                ["-3",    "(UTC-03:00) Buenos Aires, Sao Paulo, Rio de Janeiro, Montevideo", "Argentina, Brazil (east), Uruguay"],
+                ["-2",    "(UTC-02:00) Nuuk, Fernando de Noronha, South Georgia",    "Greenland (west), Brazil islands"],
+                ["-1",    "(UTC-01:00) Azores, Praia",                                "Azores, Cape Verde"],
+                ["0",     "(UTC+00:00) London, Dublin, Lisbon, Reykjavik, Accra, Dakar", "Greenwich Mean Time, Western Europe, West Africa"],
+                ["1",     "(UTC+01:00) Paris, Berlin, Rome, Madrid, Warsaw, Lagos",  "Central Europe, West Central Africa"],
+                ["2",     "(UTC+02:00) Sofia, Athens, Bucharest, Kyiv, Cairo, Jerusalem", "Eastern Europe, Egypt, Israel, South Africa"],
+                ["3",     "(UTC+03:00) Moscow, Istanbul, Minsk, Riyadh, Baghdad, Nairobi", "Moscow, Turkey, Arabia, East Africa"],
+                ["3.5",   "(UTC+03:30) Tehran",                                       "Iran"],
+                ["4",     "(UTC+04:00) Dubai, Abu Dhabi, Muscat, Baku, Tbilisi, Yerevan", "Gulf, Caucasus, Samara"],
+                ["4.5",   "(UTC+04:30) Kabul",                                        "Afghanistan"],
+                ["5",     "(UTC+05:00) Karachi, Tashkent, Almaty, Yekaterinburg, Male", "Pakistan, Uzbekistan, Kazakhstan, Maldives"],
+                ["5.5",   "(UTC+05:30) New Delhi, Mumbai, Kolkata, Colombo",         "India, Sri Lanka"],
+                ["5.75",  "(UTC+05:45) Kathmandu",                                    "Nepal"],
+                ["6",     "(UTC+06:00) Dhaka, Bishkek, Thimphu, Omsk",               "Bangladesh, Kyrgyzstan, Bhutan"],
+                ["6.5",   "(UTC+06:30) Yangon, Cocos Islands",                        "Myanmar"],
+                ["7",     "(UTC+07:00) Bangkok, Hanoi, Jakarta, Novosibirsk, Krasnoyarsk", "Indochina, western Indonesia"],
+                ["8",     "(UTC+08:00) Beijing, Hong Kong, Singapore, Taipei, Manila, Perth", "China, Southeast Asia, Western Australia"],
+                ["8.75",  "(UTC+08:45) Eucla",                                        "Australia: Central Western"],
+                ["9",     "(UTC+09:00) Tokyo, Seoul, Pyongyang, Yakutsk",            "Japan, Korea"],
+                ["9.5",   "(UTC+09:30) Adelaide, Darwin",                             "Australia: Central"],
+                ["10",    "(UTC+10:00) Sydney, Melbourne, Brisbane, Vladivostok, Guam, Port Moresby", "Australia: Eastern"],
+                ["10.5",  "(UTC+10:30) Lord Howe Island",                             "Australia: Lord Howe"],
+                ["11",    "(UTC+11:00) Noumea, Honiara, Norfolk Island, Magadan",    "New Caledonia, Solomon Islands"],
+                ["12",    "(UTC+12:00) Auckland, Wellington, Suva, Majuro, Petropavlovsk-Kamchatsky", "New Zealand, Fiji, Marshall Islands"],
+                ["12.75", "(UTC+12:45) Chatham Islands",                              "New Zealand: Chatham Islands"],
+                ["13",    "(UTC+13:00) Nuku'alofa, Apia, Tokelau",                    "Tonga, Samoa"],
+                ["14",    "(UTC+14:00) Kiritimati",                                   "Kiribati: Line Islands"]
+            ],
+            "get": "getTimeZoneMenu",
+            "set": "setTimeZoneMenu",
+            "options": {
+                "derived": true
+            }
+        },
+        {
+            "attr": "stars_time_dst",
+            "update": "onLocationTimeUpdate"
+        },
+        {
+            "attr": "stars_north_angle",
+            "update": "onLocationTimeUpdate",
+            "default": 0.0,
+            "desc": "Rotates the direction to the north around the up axis",
+            "type": "FLOAT",
+            "subtype": "ANGLE",
+            "options": {
+                "derived": true
+            }
+        },
+        {
+            "attr": "use_sun_position",
+            "update": "onLocationTimeUpdate",
+            "default": false,
+            "desc": "Take the location, date, time and north offset from the Sun Position extension",
+            "type": "BOOL",
+            "options": {
+                "derived": true
+            }
+        },
+        {
+            "attr": "sun_from_location",
+            "update": "onLocationTimeUpdate",
+            "default": false,
+            "desc": "Place the sun in the sky for this location, date and time. Locks the sun rotation, and its location when it has a target",
+            "type": "BOOL",
+            "options": {
+                "derived": true
+            }
+        },
+        {
+            "attr": "sun_distance",
+            "update": "onLocationTimeUpdate",
+            "default": 10.0,
+            "desc": "Distance of the sun from its target in the viewport. It does not change the render",
+            "type": "FLOAT",
+            "ui": {
+                "min": 0.0,
+                "soft_max": 1000.0,
+                "quantityType": "distance"
+            },
+            "options": {
+                "derived": true
+            }
         }
     ],
     "Widget": {
@@ -358,6 +553,111 @@
                         "active": {
                             "cond": "::sky_model=5"
                         }
+                    },
+                    {
+                        "name": "night_blueness",
+                        "active": {
+                            "cond": "::sky_model=5"
+                        }
+                    }
+                ]
+            },
+            {
+                "layout": "ROLLOUT",
+                "name": "location_time",
+                "label": "Location and Time",
+                "default_closed": true,
+                "attrs": [
+                    {
+                        "name": "use_sun_position",
+                        "label": "From Sun Position",
+                        "visible": {
+                            "cond": "plugins.light.SunLight.sunPositionEnabled"
+                        },
+                        "active": {
+                            "cond": "plugins.light.SunLight.sunPositionAvailable"
+                        }
+                    },
+                    {
+                        "name": "sun_from_location",
+                        "label": "Sun from Location",
+                        "active": {
+                            "cond": "plugins.light.SunLight.useOwnLocationTime"
+                        }
+                    },
+                    {
+                        "name": "sun_distance",
+                        "label": "Distance",
+                        "active": {
+                            "cond": "plugins.light.SunLight.sunFollowsLocationTime"
+                        }
+                    },
+                    {
+                        "layout": "SEPARATOR"
+                    },
+                    {
+                        "layout": "COLUMN",
+                        "active": {
+                            "cond": "plugins.light.SunLight.locationTimeFieldsUsed"
+                        },
+                        "attrs": [
+                            {
+                                "name": "stars_latitude",
+                                "label": "Latitude"
+                            },
+                            {
+                                "name": "stars_longitude",
+                                "label": "Longitude"
+                            },
+                            {
+                                "name": "stars_north_angle",
+                                "label": "North Offset"
+                            },
+                            {
+                                "layout": "COLUMN",
+                                "align": true,
+                                "attrs": [
+                                    {
+                                        "name": "stars_date_day",
+                                        "label": "Day"
+                                    },
+                                    {
+                                        "name": "stars_date_month",
+                                        "label": "Month"
+                                    },
+                                    {
+                                        "name": "stars_date_year",
+                                        "label": "Year"
+                                    }
+                                ]
+                            },
+                            {
+                                "layout": "COLUMN",
+                                "align": true,
+                                "attrs": [
+                                    {
+                                        "name": "stars_time_hours",
+                                        "label": "Hours"
+                                    },
+                                    {
+                                        "name": "stars_time_minutes",
+                                        "label": "Minutes"
+                                    },
+                                    {
+                                        "name": "stars_time_seconds",
+                                        "label": "Seconds"
+                                    }
+                                ]
+                            },
+                            {
+                                "name": "stars_time_zone_menu",
+                                "label": "Time Zone"
+                            },
+                            {
+                                "name": "stars_time_dst",
+                                "label": "Daylight Saving"
+                            }
+                        ]
                     }
                 ]
             },
@@ -477,6 +777,96 @@
             },
             {
                 "layout": "ROLLOUT",
+                "name": "night_sky",
+                "label": "Night Sky",
+                "default_closed": true,
+                "attrs": [
+                    {
+                        "layout": "CUSTOM",
+                        "custom_draw": "widgetDrawNightSkyWarning"
+                    },
+                    {
+                        "layout": "COLUMN",
+                        "active": {
+                            "cond": "::sky_model=5"
+                        },
+                        "attrs": [
+                            {
+                                "layout": "ROLLOUT",
+                                "name": "night_sky_moon",
+                                "label": "Moon",
+                                "use_prop": "moon_on",
+                                "default_closed": false,
+                                "attrs": [
+                                    {
+                                        "name": "moon_size_multiplier",
+                                        "label": "Size"
+                                    },
+                                    {
+                                        "name": "moon_direct_intensity_multiplier",
+                                        "label": "Brightness"
+                                    },
+                                    {
+                                        "name": "moon_indirect_intensity_multiplier",
+                                        "label": "Intensity"
+                                    },
+                                    {
+                                        "name": "moon_glow_multiplier",
+                                        "label": "Glow"
+                                    },
+                                    {
+                                        "name": "moon_filter_color",
+                                        "label": "Filter Color"
+                                    },
+                                    {
+                                        "layout": "ROLLOUT",
+                                        "name": "night_sky_moon_position",
+                                        "label": "Position Overrides",
+                                        "default_closed": true,
+                                        "attrs": [
+                                            {
+                                                "layout": "CUSTOM",
+                                                "custom_draw": "widgetDrawMoonOverrides"
+                                            }
+                                        ]
+                                    }
+                                ]
+                            },
+                            {
+                                "layout": "ROLLOUT",
+                                "name": "night_sky_stars",
+                                "label": "Stars and Milky Way",
+                                "use_prop": "stars_on",
+                                "default_closed": false,
+                                "attrs": [
+                                    {
+                                        "name": "stars_size_multiplier",
+                                        "label": "Size"
+                                    },
+                                    {
+                                        "name": "stars_size_difference",
+                                        "label": "Size Difference"
+                                    },
+                                    {
+                                        "name": "stars_direct_intensity_multiplier",
+                                        "label": "Brightness"
+                                    },
+                                    {
+                                        "name": "stars_indirect_intensity_multiplier",
+                                        "label": "Intensity"
+                                    },
+                                    {
+                                        "name": "stars_milkyway_multiplier",
+                                        "label": "Milky Way"
+                                    }
+                                ]
+                            }
+                        ]
+                    }
+                ]
+            },
+            {
+                "layout": "ROLLOUT",
                 "name": "options",
                 "label": "Options",
                 "default_closed": true,
@@ -587,6 +977,22 @@
                     },
                     {
                         "name": "sky_model"
+                    },
+                    {
+                        "layout": "ROW",
+                        "active": {
+                            "cond": "::sky_model=5"
+                        },
+                        "attrs": [
+                            {
+                                "name": "moon_on",
+                                "label": "Moon"
+                            },
+                            {
+                                "name": "stars_on",
+                                "label": "Stars"
+                            }
+                        ]
                     },
                     {
                         "layout": "SEPARATOR"

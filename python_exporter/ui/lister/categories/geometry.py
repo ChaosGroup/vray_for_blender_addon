@@ -3,12 +3,15 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 # Geometry sections. By default each V-Ray geometry kind is its own section (Proxies,
-# Gaussian Splats, Decals, Fur, V-Ray Scenes). 'Combine Geometry' instead shows them
+# Gaussian Splats, Decals, Enmeshes, Fur, V-Ray Scenes). 'Combine Geometry' instead shows them
 # all - plus clippers - in one 'Geometry' section grouped by kind.
 
 import bpy
 
+from vray_blender import features
 from vray_blender.exporting import tools
+from vray_blender.features import Feature
+from vray_blender.plugins.geometry.GeomEnmesh import TILING_REPEAT, TILING_TILE_SIZE
 from vray_blender.ui.lister.core import (
     ListerCategory, ColumnSpec, drawSelectCell, drawNameCell,
     makeStatusCell as _makeStatusCell, makeFileCell as _makeFileCell,
@@ -62,6 +65,46 @@ def _furHairsSortValue(obj, propGroup):
     return getattr(propGroup, attr, 0)
 
 
+def _drawEnmeshSource(row, obj, propGroup):
+    """ The object whose surface the enmesh tiles its reference geometry over. Searched among the
+        scene objects, like the selector in the properties panel.
+    """
+    row.prop_search(propGroup.source_object, 'boundPropObj', bpy.context.scene, 'objects', text="")
+
+
+def _enmeshSourceSortValue(obj, propGroup):
+    # None keeps the enmeshes without a source together, after the others in ascending order.
+    sourceObj = propGroup.source_object.boundPropObj
+    return sourceObj.name if sourceObj else None
+
+
+def _enmeshTilingAttr(propGroup, axis: str):
+    """ The property that sets the tiling along 'axis' ('u' or 'v') in the enmesh's tiling mode, as
+        in the Tiling row of the properties panel. None in Crop Box mode, where the crop box sets it.
+    """
+    if propGroup.tiling_mode == TILING_REPEAT:
+        return f"rep_{axis}"
+    if propGroup.tiling_mode == TILING_TILE_SIZE:
+        return f"tile_size_{axis}"
+    return None
+
+
+def _makeEnmeshTilingCell(axis: str):
+    def draw(row, obj, propGroup):
+        if (attr := _enmeshTilingAttr(propGroup, axis)) is None:
+            row.label(text="")
+        else:
+            row.prop(propGroup, attr, text="")
+    return draw
+
+
+def _makeEnmeshTilingSortValue(axis: str):
+    def sortValue(obj, propGroup):
+        attr = _enmeshTilingAttr(propGroup, axis)
+        return getattr(propGroup, attr) if attr else None
+    return sortValue
+
+
 def _geomKind(obj: bpy.types.Object):
     """ The V-Ray geometry kind an object represents, or None. Uses the same predicates as
         the exporter (exporting/tools) so the lister and the export agree on what an object
@@ -70,6 +113,8 @@ def _geomKind(obj: bpy.types.Object):
         return 'GAUSSIAN'
     if tools.isObjectVRayDecal(obj):
         return 'DECAL'
+    if tools.isObjectVRayEnmesh(obj):
+        return 'ENMESH' if features.isEnabled(Feature.ENMESH) else None
     if obj.vray.isVRayFur:
         return 'FUR'
     if tools.isObjectVrayProxy(obj):
@@ -142,6 +187,23 @@ def _columnsForKind(kind: str):
             ColumnSpec('z_order', "Z Order", attr='z_order', width=1.2, defaultHidden=True),
             ColumnSpec('fade_on', "Fade", attr='fade_on', width=0.8, defaultHidden=True),
         ]
+    if kind == 'ENMESH':
+        return [
+            _COL_SELECT, _COL_NAME,
+            ColumnSpec('source_object', "Source", draw=_drawEnmeshSource, sortValue=_enmeshSourceSortValue, width=2.0),
+            ColumnSpec('cropbox_x', "Box X", attr='cropbox_x', width=1.2),
+            ColumnSpec('cropbox_y', "Box Y", attr='cropbox_y', width=1.2),
+            ColumnSpec('cropbox_z', "Box Z", attr='cropbox_z', width=1.2),
+            ColumnSpec('tiling_mode', "Tiling Mode", attr='tiling_mode', width=1.6),
+            ColumnSpec('rep_u', "Tiling U", draw=_makeEnmeshTilingCell('u'), sortValue=_makeEnmeshTilingSortValue('u'),
+                       width=1.2),
+            ColumnSpec('rep_v', "Tiling V", draw=_makeEnmeshTilingCell('v'), sortValue=_makeEnmeshTilingSortValue('v'),
+                       width=1.2),
+            ColumnSpec('height', "Height", attr='height', width=1.2),
+            ColumnSpec('height_offset', "Height Offset", attr='height_offset', width=1.4, defaultHidden=True),
+            ColumnSpec('rotation', "Rotation", attr='rotation', width=1.2, defaultHidden=True),
+            ColumnSpec('random_rotation', "Rand. Rotation", attr='random_rotation', width=1.4, defaultHidden=True),
+        ]
     if kind == 'FUR':
         return [
             _COL_SELECT, _COL_NAME,
@@ -187,6 +249,7 @@ def _propGroupForKind(obj: bpy.types.Object, kind: str):
         'PROXY':   lambda: getattr(vrayData, 'GeomMeshFile', None),
         'VRSCENE': lambda: getattr(vrayData, 'VRayScene', None),
         'DECAL':   lambda: getattr(vrayData, 'VRayDecal', None),
+        'ENMESH':  lambda: getattr(vrayData, 'GeomEnmesh', None),
         'FUR':     lambda: getattr(vrayData, 'GeomHair', None),
     }.get(kind, lambda: None)()
 
@@ -195,13 +258,14 @@ _GEOM_GROUP_LABELS = {
     'PROXY':    "Proxies",
     'GAUSSIAN': "Gaussian Splats",
     'DECAL':    "Decals",
+    'ENMESH':   "Enmeshes",
     'FUR':      "Fur",
     'VRSCENE':  "V-Ray Scenes",
     'CLIPPER':  "V-Ray Clippers",
 }
 
 # Order of the groups in the combined Geometry section.
-_GEOM_KIND_ORDER = ['PROXY', 'GAUSSIAN', 'DECAL', 'FUR', 'VRSCENE', 'CLIPPER']
+_GEOM_KIND_ORDER = ['PROXY', 'GAUSSIAN', 'DECAL', 'ENMESH', 'FUR', 'VRSCENE', 'CLIPPER']
 
 
 class _GeomKindCategory(ListerCategory):
@@ -250,6 +314,15 @@ class DecalsCategory(_GeomKindCategory):
     icon = 'TEXTURE'
     enumIndex = 5
     kind = 'DECAL'
+
+
+class EnmeshCategory(_GeomKindCategory):
+    id = 'ENMESH'
+    label = "V-Ray Enmeshes"
+    icon = 'MOD_ARRAY'
+    enumIndex = 13
+    kind = 'ENMESH'
+    featureFlag = Feature.ENMESH
 
 
 class FurCategory(_GeomKindCategory):
@@ -317,6 +390,7 @@ categories = (
     ProxiesCategory(),
     SplatsCategory(),
     DecalsCategory(),
+    EnmeshCategory(),
     FurCategory(),
     ScenesCategory(),
 )

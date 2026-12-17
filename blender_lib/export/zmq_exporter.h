@@ -16,7 +16,6 @@
 #include <zmq_agent.h>
 
 #include <tsl/robin_map.h>
-#include <tsl/robin_set.h>
 #include <functional>
 #include <atomic>
 #include <map>
@@ -117,6 +116,9 @@ public:
 	void        renderSequence(const vray::AttrList<int>& sequences);
 	void        continueRenderSequence();
 	void        stopRendering();
+	void        restartBegin();
+	void        restartEnd();
+	void        setViewportRenderElement(const std::string& name, bool rawData);
 	void        freeRenderer();
 	bool        isStopped() const;
 	bool        isRendering() const { return m_isRendering; }
@@ -235,10 +237,11 @@ private:
 
 	mutable std::mutex m_imgMutex;       // Ensures the image is not changed while it is read
 	std::mutex        m_callbacksMutex;  // Guards (de)registering of callbacks
+	std::mutex        m_blenderBufferMutex; // Held while the ZMQ thread copies into Blender's pass buffers. Lock before m_imgMutex.
 
 	ImageMap          m_layerImages;
 	ElementDestinationMap m_elementDestinations;   ///< Pass-buffer write targets for the SHM element path. Guarded by m_imgMutex.
-	std::unordered_map<std::string, std::string> m_metadata; ///< Metadata from render elements (e.g. Cryptomatte)
+	StringHashMap<std::string> m_metadata; ///< Metadata from render elements (e.g. Cryptomatte)
 	std::vector<proto::PluginPropertyValueData> m_pluginPropertyValues; ///< Values V-Ray wrote into in/out plugin params. Guarded by m_imgMutex.
 	int               m_imgId = -1;
 	ImgReaderPtr      m_imgReaders[2];  ///< One reader per double-buffer slot
@@ -253,7 +256,7 @@ private:
 
 	ValueCache m_cachedValues;
 	std::string m_zmqServerPID;  // Cached PID string, set once in constructor
-	tsl::robin_set<std::string> m_sharedMemoryObjects;
+	StringHashSet m_sharedMemoryObjects;
 
 #ifdef WITH_PROFILING
 	std::atomic<uint64_t> m_receivedImagesCount = 0;

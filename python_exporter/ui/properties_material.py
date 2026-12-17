@@ -5,7 +5,7 @@
 
 import bpy
 
-from vray_blender.lib    import draw_utils
+from vray_blender.lib    import blender_utils, draw_utils
 from vray_blender.ui      import classes
 from vray_blender.ui      import node_nav
 from vray_blender.ui      import node_slots
@@ -138,7 +138,10 @@ class VRAY_PT_context_material(classes.VRayMaterialPanel):
         mat = context.material
 
         ob = context.object
-        slot = context.material_slot
+        if blender_utils.isGaussianSplatCloud(ob):
+            layout.label(text="Gaussian splats do not use materials", icon='INFO')
+            return
+
         space = context.space_data
 
         if ob:
@@ -213,7 +216,6 @@ class VRAY_PT_material_output(classes.VRayMaterialPanel):
 
     def draw(self, context):
         outputNode = NodesUtils.getOutputNode(context.material.node_tree, 'MATERIAL')
-        self.layout.use_property_split = True
         self.layout.prop(outputNode, 'dontOverride')
 
 
@@ -235,7 +237,6 @@ class _VRayMaterialOutputOption(classes.VRayMaterialPanel):
         return getattr(context.material.vray, self.optionAttr)
 
     def drawPanelCheckBox(self, context):
-        self.layout.label(text="")
         self.layout.prop(self._propGroup(context), 'use', text="")
 
     def draw(self, context):

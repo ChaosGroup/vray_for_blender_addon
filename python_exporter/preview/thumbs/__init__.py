@@ -9,7 +9,7 @@
     results above their nodes.
 
     classify.py decides which nodes get one and how, service.py holds the request and cache
-    bookkeeping, draw.py does the drawing.
+    bookkeeping, draw.py does the drawing, eye.py the per-node show/hide eye.
 """
 
 
@@ -30,13 +30,15 @@ def isEnabled() -> bool:
 def register():
     from vray_blender import features
     if features.isEnabled(features.Feature.NODE_THUMBNAILS):
-        from vray_blender.preview.thumbs import draw, ui
+        from vray_blender.preview.thumbs import draw, eye, ui
         draw.register()
         ui.register()
+        eye.register()
 
 
 def unregister():
-    from vray_blender.preview.thumbs import draw, service, ui
+    from vray_blender.preview.thumbs import draw, eye, service, ui
+    eye.unregister()
     ui.unregister()
     draw.unregister()
     service.reset()

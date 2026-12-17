@@ -3,12 +3,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 
+import math
 import os
 from io import BufferedReader
 from pathlib import PurePath
 
 import numpy as np
-from mathutils import Vector
+from mathutils import Matrix, Vector
 
 from vray_blender import debug
 from vray_blender.lib import path_utils, sys_utils
@@ -22,6 +23,19 @@ from vray_blender.vray_tools.vray_proxy import PreviewAction, binRead, runVRayTo
 # dumps a simplified binary file from the .ply, which is then read into Blender-compatible data
 # (point positions + colors + bounding box). The data is consumed by utils.splat_preview to draw
 # the viewport point cloud. The actual render is produced by V-Ray, which reads the .ply directly.
+
+
+def getModelTransform(propGroup) -> Matrix:
+    """ The flip_axis rotation and scale which V-Ray applies to the .ply inside GeomGaussians. """
+    flipMatrix = Matrix.Identity(4)
+    if propGroup.flip_axis == '1':
+        # flip_axis 1: rotation of -90 degrees around X (see GeomGaussians.flip_axis description).
+        flipMatrix = Matrix.Rotation(math.radians(-90.0), 4, 'X')
+    elif propGroup.flip_axis == '2':
+        # flip_axis 2: 90 degrees around Y, then flip Y.
+        flipMatrix = Matrix.Diagonal((1.0, -1.0, 1.0, 1.0)) @ Matrix.Rotation(math.radians(90.0), 4, 'Y')
+
+    return flipMatrix @ Matrix.Scale(propGroup.scale, 4)
 
 
 def _dumpSplatFile(splatFile: str, binFile: str):

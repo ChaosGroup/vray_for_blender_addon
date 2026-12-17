@@ -4,8 +4,8 @@
 
 
 from vray_blender.lib import export_utils, plugin_utils
-from vray_blender.lib.defs import ExporterContext, AttrPlugin
-from vray_blender.lib.sys_utils import isGPUEngine
+from vray_blender.lib.defs import ExporterContext
+from vray_blender.lib.engine_utils import isGPUEngine
 
 
 plugin_utils.loadPluginOnModule(globals(), __name__)

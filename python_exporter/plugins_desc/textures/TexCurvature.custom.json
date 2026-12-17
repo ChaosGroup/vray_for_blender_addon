@@ -47,9 +47,12 @@
         {
             "attr": "scale",
             "desc": "The scale relative to which the curvature is computed.",
+            "default": 0.05,
             "ui": {
                 "display_name": "Radius",
-                "soft_max": 10.0
+                "quantityType": "distance",
+                "soft_max": 10.0,
+                "spin_step": 0.01
             }
         },
         {

@@ -84,14 +84,40 @@
         },
         {
             "attr": "anim_override",
-            "default": 0,
+            "default": "0",
             "items" :
             [
                 [ "0", "None", "" ],
                 [ "1", "Start/Length", "" ],
                 [ "2", "Frame", "" ]
             ],
-            "type" : "ENUM"
+            "type" : "ENUM",
+            "update": "onUpdateAnimPreview"
+        },
+        {
+            "attr": "anim_type",
+            "update": "onUpdateAnimPreview"
+        },
+        {
+            "attr": "anim_speed",
+            "update": "onUpdateAnimPreview"
+        },
+        {
+            "attr": "anim_offset",
+            "update": "onUpdateAnimPreview"
+        },
+        {
+            "attr": "anim_frame",
+            "update": "onUpdateAnimPreview"
+        },
+        {
+            "attr": "preview_num_frames",
+            "type": "INT",
+            "desc": "The number of frames in the proxy file, as of the last preview load. -1 when unknown",
+            "default": -1,
+            "options": {
+               "derived": true
+            }
         },
         {
             "attr": "basis_matrix",

@@ -9,7 +9,6 @@ from pathlib import PurePath
 
 import bpy
 
-from vray_blender import debug
 
 
 # Match Blender light to V-Ray plugin
@@ -28,6 +27,7 @@ LightVrayTypeToBlender = {
     'MESH'      : 'POINT',
     'OMNI'      : 'POINT',
     'SPHERE'    : 'POINT',
+    'CYLINDER'  : 'POINT',
     'SPOT'      : 'SPOT',
     'SUN'       : 'SUN',
     'RECT'      : 'AREA',
@@ -52,6 +52,7 @@ LightTypeToPlugin = {
     'MESH'      : 'LightMesh',
     'OMNI'      : 'LightOmni',
     'SPHERE'    : 'LightSphere',
+    'CYLINDER'  : 'LightCylinder',
     'SPOT'      : 'LightSpot',
     'SUN'       : 'SunLight',
     'RECT'      : 'LightRectangle',

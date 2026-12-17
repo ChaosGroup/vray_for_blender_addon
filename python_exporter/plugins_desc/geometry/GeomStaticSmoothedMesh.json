@@ -1,6 +1,6 @@
 
 {
-    "Desciption" : "GeomStaticSmoothedMesh",
+    "Description" : "GeomStaticSmoothedMesh",
     "ID" : "GeomStaticSmoothedMesh",
     "Name" : "Geom Static Smoothed Mesh",
     "Parameters" : 

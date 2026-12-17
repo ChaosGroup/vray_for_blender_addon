@@ -6,6 +6,8 @@ from collections import defaultdict, deque
 
 import bpy
 
+from vray_blender import debug
+from vray_blender.lib import lib_utils
 from vray_blender.lib.attribute_types import CompatibleNonVrayNodes
 from vray_blender.lib.mixin import VRayNodeBase
 
@@ -834,6 +836,74 @@ def addVRayNodeTreeSettings(ntree: bpy.types.ShaderNodeTree, treeType: str):
 def isVrayNode(node: bpy.types.Node):
     # All nodes have a 'vray' attribute, only V-Ray nodes have 'vray_type'
     return hasattr(node, 'vray_type')
+
+
+def getNodeByType(ntree, nodeType):
+    if not ntree:
+        return None
+    for n in ntree.nodes:
+        if n.bl_idname == nodeType:
+            return n
+    return None
+
+
+def createNode(ntree, nodeType, nodeName=None, unique=True):
+    if nodeName is None:
+        nodeName = f"{nodeType}_{lib_utils.getUUID()}"
+
+    if nodeName in ntree.nodes:
+        if not unique:
+            return ntree.nodes[nodeName]
+        else:
+            nodeName = lib_utils.getUUID() + nodeName
+
+    node = ntree.nodes.new(nodeType)
+    node.name  = nodeName
+
+    return node
+
+
+def getObjectsFromSelector(node: bpy.types.Node, context: bpy.types.Context):
+    """ Get the list of objects from a selector node.
+
+        @param node - a selector node
+        @return - a list of all objects selected by the selector node
+    """
+
+    sceneObjects = bpy.context.scene.objects
+
+    match node.bl_idname:
+        case "VRayNodeSelectObjectGeometry":
+            if hasattr(node, "objectName") and node.objectName in sceneObjects:
+                ob = sceneObjects[node.objectName]
+                if ob.type == 'MESH':
+                    return [ob]
+
+        case "VRayNodeSelectObject":
+            selected = node.getSelected(context)
+            return [selected] if selected else []
+
+        case "VRayNodeMultiSelect":
+            return node.getSelected(context)
+
+    # We don't care if a non-selector node is plugged into the socket or nothing is returned by the selector.
+    # In both cases, no error is shown and an empty list is returned.
+    return []
+
+
+def getInputSocketByAttr(node, attrName):
+    """ Search for input socket by its 'vray_attr' field.
+
+        Return:
+        The found socket or None
+    """
+    assert node is not None
+    assert isVrayNode(node)
+    try:
+        return next((i for i in node.inputs if i.vray_attr == attrName), None)
+    except AttributeError:
+        debug.printError(f"{node.bl_idname}::{attrName} is not a V-Ray socket")
+        return None
 
 
 def isVrayNodeTree(ntree: bpy.types.NodeTree, treeType: str):

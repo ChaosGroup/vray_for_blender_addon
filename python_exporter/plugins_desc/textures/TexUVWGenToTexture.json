@@ -1,6 +1,6 @@
 
 {
-    "Desciption" : "TexUVWGenToTexture",
+    "Description" : "TexUVWGenToTexture",
     "ID" : "TexUVWGenToTexture",
     "Name" : "UVW Gen To Texture",
     "Parameters" : 

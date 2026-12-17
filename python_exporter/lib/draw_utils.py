@@ -4,16 +4,16 @@
 
 
 import bpy
-import importlib
 import json
 
 from contextlib import contextmanager
 
 from vray_blender import debug
 from vray_blender.lib import attribute_types, attribute_utils
-from vray_blender.exporting.tools import getInputSocketByAttr
-from vray_blender.plugins import getPluginAttr
-from vray_blender.lib.sys_utils import isGPUEngine, importFunction
+from vray_blender.nodes.tools import getInputSocketByAttr
+from vray_blender.lib.plugin_utils import getPluginAttr
+from vray_blender.lib.engine_utils import isGPUEngine
+from vray_blender.lib.sys_utils import importFunction
 from vray_blender.lib.condition_processor import evaluateCondition, isCondition
 
 def getAttrLabel(pluginModule, widgetAttr: dict, propGroup, node: bpy.types.Node = None):
@@ -48,7 +48,7 @@ def getAttrLabel(pluginModule, widgetAttr: dict, propGroup, node: bpy.types.Node
 
 
 # Blender's own property-split ratio (UI_ITEM_PROP_SEP_DIVIDE in interface_layout.cc).
-_PROP_SPLIT_FACTOR = 0.4
+PROP_SPLIT_FACTOR = 0.4
 
 
 def propertySplitRow(layout: bpy.types.UILayout, label: str):
@@ -65,7 +65,7 @@ def propertySplitRow(layout: bpy.types.UILayout, label: str):
             row.label(text=label)
         return row
 
-    split = layout.split(factor=_PROP_SPLIT_FACTOR, align=True)
+    split = layout.split(factor=PROP_SPLIT_FACTOR, align=True)
     labelCol = split.column(align=True)
     labelCol.alignment = 'RIGHT'
     labelCol.label(text=label or "")
@@ -83,7 +83,7 @@ def subPanel(layout: bpy.types.UILayout):
 
 
 def rollout(layout: bpy.types.UILayout, uniqueID: str, label: str, defaultClosed=True, usePropDataSrc=None, usePropName: str = None,
-            panelPropData=None, panelPropName: str = None):
+            panelPropData=None, panelPropName: str = None, headerDraw=None):
     """ Draw a dynamic rollout with an optional enable/disable checkbox.
 
     Args:
@@ -99,6 +99,7 @@ def rollout(layout: bpy.types.UILayout, uniqueID: str, label: str, defaultClosed
             to be programmatically controlled (e.g. by the "settings" jump buttons
             in Common > Rendering).
         panelPropName: name of the BoolProperty on `panelPropData`.
+        headerDraw: optional callable(layout) that draws right-aligned items on the header row.
 
     Returns:
         body (bpy.types.UILayout) | None: the layout for the body of the panel or None if the panel is collapsed.
@@ -107,12 +108,21 @@ def rollout(layout: bpy.types.UILayout, uniqueID: str, label: str, defaultClosed
         header, body = layout.panel_prop(panelPropData, panelPropName)
     else:
         header, body = layout.panel(uniqueID, default_closed=defaultClosed)
-    header.alignment = 'LEFT'
+
+    labelRow = header
+    if headerDraw is not None:
+        labelRow = header.row()
+    labelRow.alignment = 'LEFT'
 
     if usePropDataSrc and usePropName:
-        header.prop(usePropDataSrc, usePropName, text=label)
+        labelRow.prop(usePropDataSrc, usePropName, text=label)
     else:
-        header.label(text=label)
+        labelRow.label(text=label)
+
+    if headerDraw is not None:
+        headerRow = header.row()
+        headerRow.alignment = 'RIGHT'
+        headerDraw(headerRow)
 
     if not body:
         # Panel is closed
@@ -239,6 +249,9 @@ class UIPainter:
             # Use a custom draw function for the attribute
             fnDraw(self.context, layout, self.propGroup, widgetAttr)
         else:
+            # Function-level import, the picker imports nodes.utils, which imports this module
+            from vray_blender.ui import attribute_picker
+
             label  = self._getAttrLabel(widgetAttr)
             attrDesc = getPluginAttr(self.pluginModule, attrName)
 
@@ -268,6 +281,12 @@ class UIPainter:
 
             if (attrDesc.get('options', {}).get('template')):
                 self.drawTemplate(layout, widgetAttr)
+            elif attrName in attribute_picker.ATTR_NAME_PARAMS:
+                hasSockets = self.node and hasattr(self.node, "inputs")
+                socket = getInputSocketByAttr(self.node, attrName) if hasSockets else None
+                attribute_picker.drawAttrPicker(self.context, layout, self.propGroup, attrName, self.pluginModule.ID,
+                                                text=label or '', placeholder=drawArgs.get('placeholder', ''),
+                                                socket=socket)
             elif self.node and hasattr(self.node, "inputs") and (socket := getInputSocketByAttr(self.node, attrName)):
                 # If there is a socket for the attribute, draw it instead of the value from the property
                 # group. In this way what is shown in self.node and in the property pages will always stay in sync.
@@ -397,8 +416,14 @@ class UIPainter:
         uniqueID = panelStateId(self.node or self.propGroup.id_data, self.pluginModule.ID, widget['name'])
         defaultClosed = widget.get('default_closed', True)
 
+        headerDraw = None
+        if fnName := widget.get('header_draw'):
+            if (fnDraw := importFunction(fnName, self.pluginModule)) is None:
+                raise Exception(f"Failed to load header draw function {self.pluginModule.ID}::{fnName}")
+            headerDraw = lambda headerLayout: fnDraw(self.context, headerLayout, self.propGroup, widget)
+
         return rollout(layout, uniqueID, label, defaultClosed, self.propGroup, useProp,
-                       *self._getPanelPropData(widget))
+                       *self._getPanelPropData(widget), headerDraw=headerDraw)
 
 
     def _renderContainer(self, layout: bpy.types.UILayout, widget):

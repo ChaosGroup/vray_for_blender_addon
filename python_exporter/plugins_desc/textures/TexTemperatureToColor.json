@@ -1,6 +1,6 @@
 
 {
-    "Desciption" : "TexTemperatureToColor",
+    "Description" : "TexTemperatureToColor",
     "ID" : "TexTemperatureToColor",
     "Name" : "Temperature To Color",
     "Parameters" : 

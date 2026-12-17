@@ -1,6 +1,6 @@
 
 {
-    "Desciption" : "RenderChannelDenoiser",
+    "Description" : "RenderChannelDenoiser",
     "ID" : "RenderChannelDenoiser",
     "Name" : "Render Channel Denoiser",
     "Parameters" : 

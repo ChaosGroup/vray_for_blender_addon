@@ -1,7 +1,6 @@
 {
     "Name": "V-Ray User Scalar",
     "Subtype": "UTILITY",
-    "Parameters": [],
     "Widget": {
         "widgets": [
             {

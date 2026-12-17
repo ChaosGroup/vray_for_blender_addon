@@ -347,7 +347,7 @@ def _createWorker():
         vray.syncViewSettings(renderer, viewSettings)
     except Exception as ex:
         _destroyRenderer(renderer)
-        raise _TransientJobError(f"thumbnail renderer setup failed: {ex}")
+        raise _TransientJobError(f"thumbnail renderer setup failed: {ex}") from ex
 
     _workers.append(worker)
     return worker
@@ -433,15 +433,15 @@ def _exportWrapper(nodeCtx, vnode, pluginType: str, baseAttr: str):
 _DISTANCE_MAX = 4.0
 
 
-# TexDirt.custom.json keeps subdivs at 3 for render speed, which is heavy grain at a thumbnail's
-# size. Do not do the same for TexCurvature.
-_OCCLUSION_SUBDIVS = 16
+# The custom.json files keep subdivs low for render speed (3 for TexDirt, 4 for TexCurvature), which
+# is heavy grain at a thumbnail's size.
+_SUBDIVS_BY_PLUGIN = {'TexDirt': 16, 'TexCurvature': 8}
 
 
-def _raiseDirtSubdivs(nodeCtx, plugin):
+def _raiseSubdivs(nodeCtx, plugin, subdivs):
     from vray_blender.lib.plugin_utils import updateValue
 
-    updateValue(nodeCtx.renderer, plugin.name, 'subdivs', _OCCLUSION_SUBDIVS)
+    updateValue(nodeCtx.renderer, plugin.name, 'subdivs', subdivs)
 
 
 def _aimDistanceAtProbe(nodeCtx, vnode, plugin):
@@ -497,8 +497,8 @@ def _exportThumbMaterial(nodeCtx, vnode):
 
         if nodePlugin == 'TexDistance':
             _aimDistanceAtProbe(nodeCtx, vnode, plugin)
-        elif nodePlugin == 'TexDirt':
-            _raiseDirtSubdivs(nodeCtx, plugin)
+        elif nodePlugin in _SUBDIVS_BY_PLUGIN:
+            _raiseSubdivs(nodeCtx, plugin, _SUBDIVS_BY_PLUGIN[nodePlugin])
 
         pluginType = plugin.pluginType or ''
         if pluginType.startswith('Mtl') or pluginType.startswith('MayaMtl'):

@@ -14,8 +14,24 @@
         },
         {
             "attr": "file",
-            "subtype": "FILE_PATH",
+            "subtype": "VRAY_FILE_PATH",
             "update": "utils.splat_preview.onSplatFileUpdate"
+        },
+        {
+            "attr": "file_selector",
+            "type": "TEMPLATE",
+            "options": {
+                "template": {
+                    "type": "templateFileSelect",
+                    "args": {
+                        "bound_property": "file",
+                        "object_type": "object_props"
+                    }
+                }
+            },
+            "ui": {
+                "display_name": "File"
+            }
         },
         {
             "//Comment": "Only expose the two right-handed-coordinate options (as in 3ds Max). Item 2 (Rotate XZ + Flip Y) exists in the plugin specifically for the C4D coordinate system.",
@@ -72,8 +88,21 @@
                 [ "2", "Limited Point Cloud", "Draw a limited number of preview points" ],
                 [ "3", "Unlimited Point Cloud", "Draw all available preview points" ]
             ],
-            "options": { "derived": true, "animatable": false },
-            "update": "utils.splat_preview.onPreviewTypeUpdate"
+            "options": { "derived": true, "animatable": false }
+        },
+        {
+            "attr": "bbox_min",
+            "default": [ 0.0, 0.0, 0.0 ],
+            "desc": "Minimum corner of the model's bounding box in the file's own coordinates",
+            "type": "VECTOR",
+            "options": { "derived": true, "animatable": false }
+        },
+        {
+            "attr": "bbox_max",
+            "default": [ 0.0, 0.0, 0.0 ],
+            "desc": "Maximum corner of the model's bounding box in the file's own coordinates",
+            "type": "VECTOR",
+            "options": { "derived": true, "animatable": false }
         },
         {
             "attr": "preview_auto_radius",
@@ -134,7 +163,7 @@
                 "label": "General",
                 "default_closed": false,
                 "attrs": [
-                    { "name": "file" },
+                    { "name": "file_selector" },
                     { "name": "scale" },
                     { "name": "flip_axis" },
                     { "name": "affect_camera" },
@@ -199,7 +228,7 @@
                 "layout": "COLUMN",
                 "attrs": [
                     {
-                        "name": "file"
+                        "name": "file_selector"
                     },
                     {
                         "name": "scale"

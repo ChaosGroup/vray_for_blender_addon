@@ -114,7 +114,7 @@ class VRAY_OT_nw_proxy(bpy.types.Operator):
 
 def _isLiveKmi(kmi) -> bool:
     try:
-        kmi.active
+        kmi.active  # noqa: B018
         return True
     except (RuntimeError, ReferenceError):
         return False

@@ -1,6 +1,6 @@
 
 {
-    "Desciption" : "FilterCatmullRom",
+    "Description" : "FilterCatmullRom",
     "ID" : "FilterCatmullRom",
     "Name" : "Filter Catmull Rom",
     "Parameters" : [],

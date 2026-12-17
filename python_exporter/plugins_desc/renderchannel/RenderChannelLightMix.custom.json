@@ -23,7 +23,7 @@
                 [
                     "grouped",
                     "Grouped lights",
-                    "The lighting information of each scene collection containing lights is placed in a separate channel. All lights that are not in any collection are stored in their individual render channels"
+                    "The lighting information of each top-level scene collection containing lights, including lights in its nested collections, is placed in a separate channel. A light linked to several collections is placed in the channel of the first one that renders it. All lights that are not in any collection are stored in their individual render channels"
                 ],
                 [
                     "manual",

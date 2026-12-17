@@ -8,11 +8,12 @@ import math
 import mathutils
 import sys
 
+from collections import defaultdict
 from typing import NamedTuple
 
 from vray_blender import debug
 from vray_blender.exporting.node_exporters.uvw_node_export import exportDefaultUVWGenChannel
-from vray_blender.exporting.tools import getFarNodeLinkImpl, getFirstSocketLink, removeSocketLinks, getInputSocketByAttr
+from vray_blender.exporting.tools import getFarNodeLinkImpl, getSourceLinkThroughReroutes, removeSocketLinks, getInputSocketByAttr
 from vray_blender.plugins import PLUGIN_MODULES, getPluginAttr, getInputSocketDesc, getPluginModule, findPluginModule
 from vray_blender.lib import attribute_types, attribute_utils
 from vray_blender.lib.defs import AColor, AttrPlugin, NodeContext, PluginDesc
@@ -23,9 +24,6 @@ from vray_blender.nodes.utils import getAttrDisplayName, selectedObjectTagUpdate
 DYNAMIC_SOCKET_OVERRIDES = {}
 DYNAMIC_SOCKET_CLASSES = set()
 DYNAMIC_SOCKET_CLASS_NAMES = set()
-# Class name -> (pluginType, attrName) that first claimed it; detects name collisions (e.g.
-# TexRamp/TexRemap both abbreviate to "TR" and would otherwise silently share a socket class).
-DYNAMIC_SOCKET_CLASS_OWNERS = {}
 
 
 STRUCTURAL_SOCKET_CLASSES = {
@@ -136,26 +134,91 @@ ROLLOUT_SOCKET_COLOR        = BLENDER_SOCKET_COLORS['UNUSED']
 MAPPING_SOCKET_COLOR        = (0.250, 0.273, 0.750, 1.0)
 CHANNEL_SOCKET_COLOR        = (0.0, 0.83, 0.63, 1.0)
 EFFECT_SOCKET_COLOR         = (0.92, 0.45, 0.5, 1.0)
+VOLUME_SOCKET_COLOR         = (0.35, 0.65, 0.95, 1.0)
 PLUGIN_SOCKET_COLOR         = (1.0, 1.0, 1.0, 1.0)
 OBJ_PROP_SOCKET_COLOR       = (0.8, 0.2, 0.5, 1.0)
 
 
-# Plugins whose abbreviated name collides with a shipped plugin that has DIFFERENT enum items
-# (e.g. TexRamp -> "TR" clashes with TexRemap). Use the full name for these instead.
+# Plugins whose socket classes have always used the full plugin name (e.g. TexRamp -> "TR" clashed
+# with TexRemap)
 _NO_ABBREVIATE_PLUGINS = {'TexRamp', 'TexComposite'}
 
+# Parameters whose classes use the full plugin name, because their abbreviated class name is shared with a
+# parameter of another plugin that has a different default, label, limits or items. All other parameters
+# keep the abbreviated name, even when they share a class.
+# The list is fixed on purpose: scenes store the class name, so editing a plugin description must never rename
+# a class. initDynamicSocketTypes() reports new clashes; add them here together with an upgrade script that
+# moves the old sockets to the new classes (see upgrade_0062).
+_FULL_NAME_PARAMS = {(pluginType, attrName) for pluginType, attrNames in {
+    'BRDFCarPaint':             ('base_bump_amount', 'base_glossiness', 'base_traceReflections', 'coat_bump_amount', 'cutoff_threshold', 'doubleSided',
+                                'flake_glossiness', 'flake_map_size', 'flake_orientation', 'flake_scale', 'flake_size', 'mapping_type',
+                                'traceReflections', 'trace_depth'),
+    'BRDFCarPaint2':            ('base_bump_amount', 'base_glossiness', 'base_traceReflections', 'coat_bump_amount', 'cutoff_threshold', 'doubleSided',
+                                'flake_glossiness', 'flake_map_size', 'flake_orientation', 'flake_scale', 'flake_size', 'mapping_type',
+                                'traceReflections', 'trace_depth'),
+    'BRDFHair3':                ('diffuse_amount', 'diffuse_color'),
+    'BRDFHair4':                ('diffuse_amount', 'diffuse_color'),
+    'BRDFLayered':              ('transparency',),
+    'BRDFLight':                ('transparency',),
+    'ColorCorrect':             ('source_color_colortex',),
+    'ColorCorrection':          ('source_color_colortex',),
+    'LightCylinder':            ('shadowBias', 'units'),
+    'LightDirect':              ('bumped_below_surface_check', 'shadowBias', 'shadowColor_colortex', 'shadowColor_tex'),
+    'LightDome':                ('bumped_below_surface_check', 'shadowBias', 'shadowColor_colortex', 'shadowColor_tex'),
+    'LightSphere':              ('shadowBias', 'units'),
+    'LightSpot':                ('shadowBias', 'units'),
+    'RenderChannelCoat':        ('alias', 'enableDeepOutput', 'name'),
+    'RenderChannelColor':       ('alias', 'enableDeepOutput', 'name'),
+    'RenderChannelCoverage':    ('enableDeepOutput', 'name'),
+    'RenderChannelCryptomatte': ('alias', 'enableDeepOutput', 'name'),
+    'TexBitmap':                ('jitter', 'placement_type'),
+    'TexBulge':                 ('jitter', 'placement_type'),
+    'TexCellular':              ('alpha_mult', 'alpha_offset', 'jitter'),
+    'TexChecker':               ('alpha_mult', 'alpha_offset', 'jitter'),
+    'TexCloth':                 ('alpha_mult', 'alpha_offset', 'jitter'),
+    'TexColorConstant':         ('color',),
+    'TexCombineColor':          ('color',),
+    'TexFalloff':               ('fresnel_ior',),
+    'TexFresnel':               ('fresnel_ior',),
+    'TexGradient':              ('alpha_mult', 'alpha_offset'),
+    'TexGranite':               ('alpha_mult', 'alpha_offset'),
+    'TexGrid':                  ('alpha_mult', 'alpha_offset'),
+    'TexLayered':               ('alpha_mult', 'alpha_offset'),
+    'TexLeather':               ('alpha_mult', 'alpha_offset'),
+    'TexNoiseMax':              ('color1', 'color2'),
+    'TexNoiseMaya':             ('color1', 'color2'),
+    'TexRandom':                ('color',),
+    'TexRock':                  ('color',),
+    'TexSampler':               ('transform',),
+    'TexSky':                   ('transform',),
+    'TexSmoke':                 ('alpha_mult', 'alpha_offset', 'iterations', 'size'),
+    'TexSnow':                  ('alpha_mult', 'alpha_offset', 'thickness', 'threshold'),
+    'TexSoftbox':               ('alpha_mult', 'alpha_offset'),
+    'TexSpeckle':               ('alpha_mult', 'alpha_offset', 'size'),
+    'TexSplat':                 ('alpha_mult', 'alpha_offset', 'iterations', 'size', 'threshold'),
+    'TexStencil':               ('alpha_mult', 'alpha_offset'),
+    'TexStucco':                ('alpha_mult', 'alpha_offset', 'size', 'thickness', 'threshold'),
+    'TexSwirl':                 ('alpha_mult', 'alpha_offset'),
+    'UVWGenChannel':            ('duvw_scale', 'nsamples', 'uvw_channel'),
+    'xsiUVWGenChannel':         ('duvw_scale', 'nsamples', 'uvw_channel'),
+}.items() for attrName in attrNames}
 
-def getDynamicSocketClassName(pluginType, socketTypeName, attrName):
+
+def getDynamicSocketClassName(pluginType, socketTypeName, attrName, legacy=False):
     """ Construct name for a dynamic socket class.
 
         Dynamic socket classes are created for the properties read from plugin descriptions.
         They are based on custom vray socket classes
+
+        @param legacy - True for the abbreviated name that a _FULL_NAME_PARAMS parameter's sockets had in
+                        scenes saved before it got its own class
     """
     def abbreviateTitle(str):
         return ''.join(filter(lambda c: c >= 'A' and c <= 'Z', str))
 
     # make the typeName unique per type, node and attribute
-    pluginToken = pluginType if pluginType in _NO_ABBREVIATE_PLUGINS else abbreviateTitle(pluginType)
+    useFullName = (pluginType in _NO_ABBREVIATE_PLUGINS) or (((pluginType, attrName) in _FULL_NAME_PARAMS) and not legacy)
+    pluginToken = pluginType if useFullName else abbreviateTitle(pluginType)
     suffix = '%s_%s' % (pluginToken, attrName)
     typeName = '%s_%s' % (socketTypeName, suffix)
     # bpy has obscene limitation of 64 symbols for class name!
@@ -172,7 +235,8 @@ def _setSockDefaultValue(sockParams, socketTypeName, attrDesc):
     if "default" not in attrDesc:
         return
 
-    value = attrDesc["default"]
+    # The socket proxies the plugin property group, so its default must be in the same UI units
+    value = attribute_utils.getUIDefault(attrDesc)
     match socketTypeName:
         case 'VRaySocketColor':
             sockParams['default'] = attribute_utils.toColor(value)
@@ -195,11 +259,6 @@ def registerDynamicSocketClass(pluginType, socketTypeName, attrName):
         to keep track of socket types that are shared between different plugin parameters, so a dedicated
         class is registered for each plugin parameter.
     """
-    import copy
-
-    global DYNAMIC_SOCKET_CLASSES
-    global DYNAMIC_SOCKET_CLASS_NAMES
-
     if not attrName:
         debug.printError(f"Could not register dynamic socket type for {pluginType}::{socketTypeName}")
         return
@@ -209,19 +268,57 @@ def registerDynamicSocketClass(pluginType, socketTypeName, attrName):
 
     pluginModule = getPluginModule(pluginType)
     dynamicTypeName = getDynamicSocketClassName(pluginType, socketTypeName, attrName)
+    _registerDynamicSocketClass(dynamicTypeName, pluginModule, socketTypeName, attrName)
 
-    # Collision guard: two plugins can hash to the same abbreviated class name. Harmless if they
-    # share the same enum items; a bug if they differ (the second silently gets the first's items).
-    _collisionAttrDesc = attribute_utils.getAttrDesc(pluginModule, attrName)
-    _collisionItems = _collisionAttrDesc.get('items') if _collisionAttrDesc else None
-    sockSignature = tuple(it[0] for it in _collisionItems) if _collisionItems else None
-    owner = DYNAMIC_SOCKET_CLASS_OWNERS.get(dynamicTypeName)
-    if owner is None:
-        DYNAMIC_SOCKET_CLASS_OWNERS[dynamicTypeName] = (pluginType, attrName, sockSignature)
-    elif (owner[0], owner[1]) != (pluginType, attrName) and owner[2] != sockSignature:
-        debug.printError(f"Dynamic socket class name collision '{dynamicTypeName}': "
-                         f"{owner[0]}::{owner[1]} and {pluginType}::{attrName} have different enum "
-                         f"items but share one socket class. Add the plugin to _NO_ABBREVIATE_PLUGINS.")
+    if (pluginType, attrName) in _FULL_NAME_PARAMS:
+        # Keep the old shared class registered, so that the sockets of scenes saved before still load.
+        # An upgrade script moves them to the plugin's own class.
+        legacyTypeName = getDynamicSocketClassName(pluginType, socketTypeName, attrName, legacy=True)
+        _registerDynamicSocketClass(legacyTypeName, pluginModule, socketTypeName, attrName)
+
+
+def _getOverrideParams(pluginModule, socketTypeName, attrName):
+    """ The parameters of the property that a dynamic socket class overrides (see
+        DYNAMIC_SOCKET_OVERRIDES), or None if it overrides none.
+    """
+    import copy
+
+    if not (typeInfo := DYNAMIC_SOCKET_OVERRIDES[socketTypeName]):
+        return None
+
+    # Failing to copy here will result in all sockets of this base type sharing the same data
+    overrideParams = copy.deepcopy(typeInfo[2])
+    attrDesc = attribute_utils.getAttrDesc(pluginModule, attrName)
+
+    # Although the socket is just a proxy to the data in the property group, we need
+    # to set the non-data attributes of its value member explicitly. If we don't do this
+    # the UX of the socket will be different from that of the property in the property group.
+    overrideParams['name'] = attribute_utils.getAttrDisplayName(attrDesc)
+    attribute_utils.setAttrDescription(overrideParams, attrDesc)
+    attribute_utils.setAttrSubtype(overrideParams, attrDesc, pluginModule)
+    attribute_utils.setAttrPrecision(overrideParams, attrDesc)
+    attribute_utils.setAttrLimits(overrideParams, attrDesc)
+    attribute_utils.setAttrOptions(overrideParams, attrDesc, pluginModule)
+    attribute_utils.setAttrSearch(overrideParams, attrDesc, pluginModule)
+
+    _setSockDefaultValue(overrideParams, socketTypeName, attrDesc)
+    return overrideParams
+
+
+def _getSocketClassSignature(pluginModule, socketTypeName, attrName):
+    """ What the dynamic socket class of a plugin parameter registers. Parameters with the same
+        signature can share a class.
+    """
+    overrideParams = _getOverrideParams(pluginModule, socketTypeName, attrName) or {}
+    attrDesc = getPluginAttr(pluginModule, attrName)
+    return (repr(sorted((k, v) for k, v in overrideParams.items() if not callable(v))),
+            repr(attrDesc.get('items')), repr(attrDesc.get('items_hidden_unless_set')),
+            attrDesc.get('inclusion_mode_prop'))
+
+
+def _registerDynamicSocketClass(dynamicTypeName, pluginModule, socketTypeName, attrName):
+    global DYNAMIC_SOCKET_CLASSES
+    global DYNAMIC_SOCKET_CLASS_NAMES
 
     if dynamicTypeName not in DYNAMIC_SOCKET_CLASS_NAMES:
         socketTypeAttributes = {
@@ -231,25 +328,8 @@ def registerDynamicSocketClass(pluginType, socketTypeName, attrName):
 
         # Dynamic sockets may list one property whose attributes will be overridden
         # with the info specified in the plugin description.
-        if typeInfo := DYNAMIC_SOCKET_OVERRIDES[socketTypeName]:
-            overrideName = typeInfo[0]
-            overrideType = typeInfo[1]
-            # Failing to copy here will result in all sockets of this base type sharing the same data
-            overrideParams = copy.deepcopy(typeInfo[2])
-            attrDesc = attribute_utils.getAttrDesc(pluginModule, attrName)
-
-            # Although the socket is just a proxy to the data in the property group, we need
-            # to set the non-data attributes of its value member explicitly. If we don't do this
-            # the UX of the socket will be different from that of the property in the property group.
-            overrideParams['name'] = attribute_utils.getAttrDisplayName(attrDesc)
-            attribute_utils.setAttrDescription(overrideParams, attrDesc)
-            attribute_utils.setAttrSubtype(overrideParams, attrDesc, pluginModule)
-            attribute_utils.setAttrPrecision(overrideParams, attrDesc)
-            attribute_utils.setAttrLimits(overrideParams, attrDesc)
-            attribute_utils.setAttrOptions(overrideParams, attrDesc, pluginModule)
-
-            _setSockDefaultValue(overrideParams, socketTypeName, attrDesc)
-
+        if (overrideParams := _getOverrideParams(pluginModule, socketTypeName, attrName)) is not None:
+            overrideName, overrideType, _ = DYNAMIC_SOCKET_OVERRIDES[socketTypeName]
             socketTypeAttributes['__annotations__'][overrideName] = overrideType(**overrideParams)
 
         socketBaseClass = getattr(sys.modules[__name__], socketTypeName)
@@ -530,11 +610,12 @@ class VRaySocket(bpy.types.NodeSocket):
         default = True
     )
 
-    def hasActiveFarLink(self):
-        return self.getFarLink() is not None
+    def hasActiveFarLink(self, nearLink=None):
+        """ @param nearLink - this socket's link, when the caller already has it """
+        return self.getFarLink(nearLink) is not None
 
-    def getFarLink(self):
-        return getFarNodeLinkImpl(self)
+    def getFarLink(self, nearLink=None):
+        return getFarNodeLinkImpl(self, nearLink=nearLink)
 
     def exportLinked(self, pluginDesc, attrDesc, linkValue):
         pluginDesc.setAttribute(attrDesc['attr'], linkValue)
@@ -596,16 +677,8 @@ class VRaySocket(bpy.types.NodeSocket):
         """
         if self.is_output or not self.is_linked:
             return False
-        current = self
-        while link := getFirstSocketLink(current):
-            fromNode = link.from_node
-            if fromNode.bl_idname == 'NodeGroupInput':
-                return True
-            if fromNode.bl_idname == 'NodeReroute':
-                current = fromNode.inputs[0]
-                continue
-            break
-        return False
+        link = getSourceLinkThroughReroutes(self)
+        return link is not None and link.from_node.bl_idname == 'NodeGroupInput'
 
 
     def _sockLabel(self):
@@ -755,8 +828,8 @@ class VRaySocketUse(VRayValueSocket):
         update = selectedObjectTagUpdate
     )
 
-    def getFarLink(self):
-        return super().getFarLink() if self.use else None
+    def getFarLink(self, nearLink=None):
+        return super().getFarLink(nearLink) if self.use else None
 
     def onLinkConnected(self):
         # Enable the 'use' toggle so a freshly connected input takes effect without an
@@ -1008,13 +1081,41 @@ class VRaySocketEnum(VRayValueSocket):
         return -1
 
     @staticmethod
+    def _hiddenItemsCallback(attrDesc, hiddenIds):
+        """ Items that leave out 'hiddenIds' unless the socket holds one of them, e.g. a mapping type only a
+            conversion or an import sets. Each item is numbered by its position, which getItem() and
+            setItem() work with.
+        """
+        allItems = [(*item, '', i) for i, item in enumerate(attrDesc['items'])]
+        # Blender reads the returned strings after the call, so they must stay referenced.
+        itemsCache = []
+        def itemsCallback(self, context):
+            selected = self.getItem()
+            itemsCache[:] = [item for item in allItems if item[0] not in hiddenIds or item[4] == selected]
+            return itemsCache
+        return itemsCallback
+
+    @staticmethod
     def getPropertyRegistrationInfo(attrDesc):
+        if hiddenIds := attrDesc.get('items_hidden_unless_set'):
+            # A callable 'items' takes the default as the item's number, which is its position.
+            defaultId = attribute_utils.getBlenderDefault(attrDesc)
+            itemArgs = {
+                'items': VRaySocketEnum._hiddenItemsCallback(attrDesc, hiddenIds),
+                'default': next(i for i, item in enumerate(attrDesc['items']) if item[0] == defaultId),
+            }
+        else:
+            itemArgs = {
+                'items': tuple(tuple(sub) for sub in attrDesc['items']),
+                # Same default as the plugin property group
+                'default': attribute_utils.getBlenderDefault(attrDesc),
+            }
         prop = bpy.props.EnumProperty(
                 # Blender heads the open dropdown with the property's name. A node body draws
                 # no label, so this is the only place the parameter is named.
                 name = getAttrDisplayName(attrDesc),
                 description = attrDesc.get('desc', 'Value'),
-                items = tuple(tuple(sub) for sub in attrDesc['items']),
+                **itemArgs,
                 set = VRaySocketEnum.setItem,
                 get = VRaySocketEnum.getItem,
                 options=set()
@@ -1073,7 +1174,7 @@ class VRaySocketWeight(VRayValueSocket):
         precision = 3,
         min = 0.0,
         max = 1.0,
-        default = 0.5,
+        default = 1.0,
         update = selectedObjectTagUpdate
     )
 
@@ -1777,6 +1878,36 @@ class VRaySocketEffectOutput(VRaySocket):
         return EFFECT_SOCKET_COLOR
 
 
+class VRaySocketVolume(VRaySocket):
+    bl_idname = 'VRaySocketVolume'
+    bl_label  = 'Volume Socket'
+
+    value: bpy.props.StringProperty(
+        name        = "",
+        description = "",
+        default     = ""
+    )
+
+    @classmethod
+    def draw_color_simple(cls):
+        return VOLUME_SOCKET_COLOR
+
+
+class VRaySocketVolumeOutput(VRaySocket):
+    bl_idname = 'VRaySocketVolumeOutput'
+    bl_label  = 'Volume Output Socket'
+
+    value: bpy.props.StringProperty(
+        name        = "",
+        description = "",
+        default     = ""
+    )
+
+    @classmethod
+    def draw_color_simple(cls):
+        return VOLUME_SOCKET_COLOR
+
+
 ######## ########     ###    ##    ##  ######  ########  #######  ########  ##     ##
    ##    ##     ##   ## ##   ###   ## ##    ## ##       ##     ## ##     ## ###   ###
    ##    ##     ##  ##   ##  ####  ## ##       ##       ##     ## ##     ## #### ####
@@ -1899,6 +2030,8 @@ def getRegClasses():
         VRaySocketRenderChannelDenoiserOutput,
         VRaySocketEffect,
         VRaySocketEffectOutput,
+        VRaySocketVolume,
+        VRaySocketVolumeOutput,
         VRaySocketTransform,
         VRaySocketPlugin,
         VRaySocketObjectProps,
@@ -2062,8 +2195,10 @@ DYNAMIC_SOCKET_OVERRIDES = {
 
 
 def initDynamicSocketTypes():
-    skip_plugins = {"GeomVRayPattern", "Node", "VRayExporter", "Includer",
+    skip_plugins = {"Node", "VRayExporter", "Includer",
         "CameraStereoscopic", "VRayRenderChannels"}
+
+    socketParams = [] # (pluginType, socketType, attrName)
 
     for pluginType in PLUGIN_MODULES:
         if pluginType in skip_plugins:
@@ -2080,7 +2215,28 @@ def initDynamicSocketTypes():
                 paramType = nodeType
 
             if paramSocketType := attribute_types.getSocketType(paramType, paramSubtype):
-                registerDynamicSocketClass(pluginType, paramSocketType, attrName)
+                socketParams.append((pluginType, paramSocketType, attrName))
+
+    # Report parameters missing from _FULL_NAME_PARAMS. These share the abbreviated class name with a parameter of
+    # another plugin that has a different default, label, limits or items. The shared class gets the values of
+    # whichever plugin registers it first, so the sockets of the other plugin reset to wrong values.
+    paramsByClassName = defaultdict(list)
+    for pluginType, socketType, attrName in socketParams:
+        if attrName and (socketType in DYNAMIC_SOCKET_OVERRIDES):
+            className = getDynamicSocketClassName(pluginType, socketType, attrName, legacy=True)
+            paramsByClassName[className].append((pluginType, socketType, attrName))
+
+    for className, params in paramsByClassName.items():
+        if len(params) < 2:
+            continue
+        signatures = {_getSocketClassSignature(PLUGIN_MODULES[p], s, a) for p, s, a in params}
+        missing = [f'{p}::{a}' for p, _, a in params if (p, a) not in _FULL_NAME_PARAMS]
+        if (len(signatures) > 1) and missing:
+            debug.printError(f"Socket class '{className}' is shared by parameters with different defaults, labels, limits or items. "
+                             f"Add {', '.join(missing)} to _FULL_NAME_PARAMS.")
+
+    for pluginType, socketType, attrName in socketParams:
+        registerDynamicSocketClass(pluginType, socketType, attrName)
 
 
 def register():

@@ -196,7 +196,8 @@ void ZmqExporter::setElementDestinations(std::vector<std::pair<PerInstanceKey, E
 
 
 void ZmqExporter::clearElementDestinations() {
-	std::scoped_lock lock(m_imgMutex);
+	// Waits for an element copy into a Blender pass buffer that is still running.
+	std::scoped_lock lock(m_blenderBufferMutex, m_imgMutex);
 	m_elementDestinations.clear();
 	// Drop the SHM reader so the next render reopens after any server-side recreate
 	// (resolution-change rebuild). The element SHM name is stable; the underlying
@@ -206,7 +207,8 @@ void ZmqExporter::clearElementDestinations() {
 
 
 void ZmqExporter::setRenderBuffer(float* buffer, int width, int height, int channels) {
-	std::scoped_lock lock(m_imgMutex);
+	// Waits for a Combined copy into the old buffer that is still running.
+	std::scoped_lock lock(m_blenderBufferMutex, m_imgMutex);
 	auto& layer = m_layerImages[RenderChannelType::RenderChannelTypeNone];
 	if (buffer) {
 		// Non-owning: Blender owns this buffer. update() will write directly here.
@@ -506,18 +508,8 @@ void ZmqExporter::processRendererOnElementReady(const proto::MsgRendererOnElemen
 		}
 	} scopedDoneSender{this, message.subIndex};
 
-	// Lazily open the element SHM region. The reader is dropped on renderEnd so the
-	// next render reopens fresh; the server destroys + recreates under the same name
-	// when the buffer needs to grow.
-	if (!m_elementReader) {
-		const auto bufferID = getElementBufferID();
-		m_elementReader = std::make_unique<ImageReader>(m_zmqServerPID, bufferID);
-		if (!m_elementReader->open(SHARED_ACCESS_WAIT)) {
-			Logger::warning("Failed to open element SHM region %1%", bufferID);
-			m_elementReader.reset();
-			return;  // ScopedDoneSender still fires.
-		}
-	}
+	// Held until the copy is done, so renderEnd() cannot free the destination or the reader under it.
+	std::scoped_lock bufferLock(m_blenderBufferMutex);
 
 	// Look up the destination registered by ProductionExporter::setElementPasses.
 	ElementDestination dest;
@@ -537,17 +529,34 @@ void ZmqExporter::processRendererOnElementReady(const proto::MsgRendererOnElemen
 		}
 	}
 
-	if (!haveDest) {
-		// Every emitted element was requested by this client, so a key missing from a
-		// populated map means we asked for the channel but registered no pass for it.
-		// An empty map means renderEnd() cleared it - expected when an abort races the emit.
-		if (haveAnyDest) {
-			Logger::warning("Element ready for '%1%' subIndex %2%: no destination registered for this routing key",
-				message.pluginInstanceName, message.subIndex);
-		} else {
-			Logger::debug("Element ready for '%1%' subIndex %2%: element routing already cleared (render ended)",
-				message.pluginInstanceName, message.subIndex);
+	if (!haveAnyDest) {
+		// No passes are registered, so the render has already ended. This happens when the
+		// server sends the elements again after a VFB layer change, or when a render is
+		// aborted while elements are still being sent. Do not open the shared memory here:
+		// while we keep it open, the server cannot create it again for the next render.
+		Logger::debug("Element ready for '%1%' subIndex %2%: element routing already cleared (render ended)",
+			message.pluginInstanceName, message.subIndex);
+		return;  // ScopedDoneSender still fires.
+	}
+
+	// Open the element shared memory when the first element of a render arrives.
+	// renderEnd() closes it again, because the server deletes it and creates it again
+	// under the same name when the image size changes.
+	if (!m_elementReader) {
+		const auto bufferID = getElementBufferID();
+		m_elementReader = std::make_unique<ImageReader>(m_zmqServerPID, bufferID);
+		if (!m_elementReader->open(SHARED_ACCESS_WAIT)) {
+			Logger::warning("Failed to open element SHM region %1%", bufferID);
+			m_elementReader.reset();
+			return;  // ScopedDoneSender still fires.
 		}
+	}
+
+	if (!haveDest) {
+		// The server only sends elements that this client asked for. If this one has no
+		// pass while others do, we requested the channel without registering a pass for it.
+		Logger::warning("Element ready for '%1%' subIndex %2%: no destination registered for this routing key",
+			message.pluginInstanceName, message.subIndex);
 	} else if (!dest.buffer) {
 		// Expected during Blender's lazy pass-buffer allocation - the pass was registered
 		// but ibuf->float_buffer.data wasn't materialized yet. Data is dropped this frame;
@@ -651,10 +660,11 @@ bool ZmqExporter::readViewportImage(int imgID, int bufferIndex) {
 
 	// Access the layer without m_imgMutex. This is safe because:
 	//  - For viewport: only this thread (ZMQ agent) ever writes to the viewport layer.
-	//  - For production: setRenderBuffer() writes at renderStart (before any image
-	//    callbacks fire) and renderEnd (after rendering stops), so it is always
-	//    lifecycle-sequenced before or after this code, never concurrent.
-	// The lock is taken only when dimensions have changed and the pointer must be
+	//  - For production: setRenderBuffer() takes m_blenderBufferMutex, held here for the
+	//    whole copy, so renderEnd() waits for a copy into Blender's buffer to finish.
+	std::scoped_lock bufferLock(m_blenderBufferMutex);
+
+	// m_imgMutex is taken only when dimensions have changed and the pointer must be
 	// updated, so that getRenderChannelImage() on the Python thread sees a consistent state.
 	// This avoids holding m_imgMutex during the shared memory read (which acquires its
 	// own interprocess lock), eliminating double-lock contention in the steady state.
@@ -1025,6 +1035,24 @@ void ZmqExporter::continueRenderSequence()
 void ZmqExporter::stopRendering()
 {
 	m_client->send(serializeMessage(MsgRendererStop{}));
+}
+
+
+void ZmqExporter::restartBegin()
+{
+	m_client->send(serializeMessage(MsgRendererRestartBegin{}));
+}
+
+
+void ZmqExporter::restartEnd()
+{
+	m_client->send(serializeMessage(MsgRendererRestartEnd{}));
+}
+
+
+void ZmqExporter::setViewportRenderElement(const std::string& name, bool rawData)
+{
+	m_client->send(serializeMessage(MsgRendererSetViewportRenderElement{name, rawData}));
 }
 
 

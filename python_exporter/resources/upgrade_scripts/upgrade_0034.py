@@ -2,8 +2,7 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-from vray_blender.lib.mixin import VRayNodeBase
-from vray_blender.utils.upgrade_scene import UpgradeContext, upgradeScene, sceneNeedsUpgrade
+from vray_blender.utils.upgrade_scene import upgradeScene, sceneNeedsUpgrade
 
 def _texEdgesPostCopy(ctx, links, newNode):
     # The show_hidden_edges parameter was fixed and exposed in the UI,

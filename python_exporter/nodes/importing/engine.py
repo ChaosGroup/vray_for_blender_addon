@@ -10,7 +10,7 @@ import bpy
 from mathutils import Matrix, Color
 from numpy import allclose
 
-from vray_blender.lib import attribute_utils, attribute_types, blender_utils, path_utils
+from vray_blender.lib import attribute_utils, attribute_types, blender_utils, matrix_utils, path_utils
 from vray_blender.lib.defs import LinkInfo
 from vray_blender.plugins import getPluginModule, findPluginModule, getPluginAttr
 from vray_blender.plugins.skipped_plugins import SKIPPED_PLUGINS, THIRD_PARTY_INTEGRATION_PLUGINS
@@ -20,7 +20,7 @@ from vray_blender import debug
 from vray_blender.exporting.tools import getInputSocketByAttr, getOutputSocketByAttr
 from vray_blender.exporting.node_exporters.uvw_node_export import UVWGenRandomizerModes
 from vray_blender.lib.lib_utils import cleanCosmosTextureName, LightTypeToPlugin, LightVrayTypeToBlender
-from vray_blender.vray_tools import import_common
+from vray_blender.vray_tools import anim_import, import_common
 from vray_blender.vray_tools.import_common import getPluginByName, getPluginByType, refName
 
 
@@ -214,21 +214,41 @@ def _aliasMaxLight(pluginDesc: dict, aliasType: str):
             attrs['coneAngle'] = fallsize
             if (hotspot := attrs.pop('hotspot', None)) is not None:
                 attrs['penumbraAngle'] = float(hotspot) - float(fallsize)
+                _derivePenumbraKeys(pluginDesc, hotspot, fallsize)
+            anim_import.convertKeys(pluginDesc, 'fallsize', renameTo='coneAngle')
         if (decayType := attrs.pop('decay_type', None)) is not None:
             attrs['decay'] = float(decayType)
+            anim_import.convertKeys(pluginDesc, 'decay_type', float, renameTo='decay')
 
     for maxAttr, vrayAttr in _MAX_LIGHT_ATTRS.items():
-        if (value := attrs.pop(maxAttr, None)) is not None:
-            attrs.setdefault(vrayAttr, value)
+        if (value := attrs.pop(maxAttr, None)) is not None and vrayAttr not in attrs:
+            attrs[vrayAttr] = value
+            anim_import.convertKeys(pluginDesc, maxAttr, renameTo=vrayAttr)
 
     pluginDesc['ID'] = aliasType
 
 
-def _fixBRDFVRayMtl(attrs: dict):
+def _derivePenumbraKeys(pluginDesc: dict, hotspot, fallsize):
+    """ Key penumbraAngle = hotspot - fallsize at every time either is keyed. """
+    animatedKeys = pluginDesc.get('AnimatedKeys') or {}
+    hotspotKeys = animatedKeys.get('hotspot') or [(0.0, hotspot)]
+    fallsizeKeys = animatedKeys.get('fallsize') or [(0.0, fallsize)]
+    if len(hotspotKeys) == 1 and len(fallsizeKeys) == 1:
+        return
+    times = sorted({time for time, _ in hotspotKeys} | {time for time, _ in fallsizeKeys})
+    animatedKeys['penumbraAngle'] = [(time, float(anim_import.keyValueAt(hotspotKeys, time)) -
+                                      float(anim_import.keyValueAt(fallsizeKeys, time)))
+                                     for time in times]
+
+
+def _fixBRDFVRayMtl(pluginDesc: dict, attrs: dict):
     if (value := attrs.get('gtr_energy_compensation', None)) is not None:
         if type(value) is bool:
             # Upgrade from the older version, set to the new default
             attrs['gtr_energy_compensation'] = '2'
+
+    # A .vrscene without refract_energy_preservation renders with it off; the new node has it on.
+    attrs.setdefault('refract_energy_preservation', False)
 
     if (opacity := attrs.get('opacity', None)) is not None:
         # The node exposes only 'opacity_color'; opacity_source 0 means 'opacity' is
@@ -238,16 +258,20 @@ def _fixBRDFVRayMtl(attrs: dict):
                 attrs['opacity_color'] = opacity
             elif isinstance(opacity, (int, float)):
                 attrs['opacity_color'] = Color((opacity, opacity, opacity))
+                anim_import.convertKeys(pluginDesc, 'opacity', lambda v: (v, v, v), renameTo='opacity_color')
             attrs['opacity_source'] = 1 # opacity_color is the single source
         del attrs['opacity']
 
-    if fogMult := attrs.get("fog_mult", None):
+    def fogDepth(fogMult):
         # Mirrors the exporter's fog_mult inversion.
-        fogDepthValue = 1.0/fogMult if fogMult > 1e-6 else 0.0
-        attrs['fog_mult'] = fogDepthValue
+        return 1.0/fogMult if fogMult > 1e-6 else 0.0
+
+    if fogMult := attrs.get("fog_mult", None):
+        attrs['fog_mult'] = fogDepth(fogMult)
+    anim_import.convertKeys(pluginDesc, 'fog_mult', fogDepth)
 
 
-def _fixBRDFBump(attrs: dict):
+def _fixBRDFBump(pluginDesc: dict, attrs: dict):
     if attrs.get('bump_tex', None) is not None:
         attrs['bump_tex_color'] = attrs['bump_tex']
         del attrs['bump_tex']
@@ -255,6 +279,7 @@ def _fixBRDFBump(attrs: dict):
     if attrs.get('bump_tex_mult', None) is not None:
         attrs['bump_tex_mult_tex'] = attrs['bump_tex_mult']
         del attrs['bump_tex_mult']
+        anim_import.convertKeys(pluginDesc, 'bump_tex_mult', renameTo='bump_tex_mult_tex')
 
     if 'bump_object_space' not in attrs:
         attrs['bump_object_space'] = False
@@ -281,8 +306,10 @@ def _fixBRDFLight(pluginDesc: dict, attrs: dict, vrsceneDict: list[dict], addedP
             attrs['transparency'] = invertName
     elif hasattr(transp, '__len__'):
         attrs['transparency'] = [1.0 - c for c in transp]
+        anim_import.convertKeys(pluginDesc, 'transparency', lambda v: [1.0 - c for c in v])
     elif isinstance(transp, (int, float)):
         attrs['transparency'] = 1.0 - transp
+        anim_import.convertKeys(pluginDesc, 'transparency', lambda v: 1.0 - v)
 
 
 def _fixBitmapBuffer(attrs: dict):
@@ -324,9 +351,9 @@ def fixPluginParams(vrsceneDict: list[dict], forceDefaultUVChannel: bool):
             # -1 is the default-channel sentinel.
             attrs['uvw_channel'] = -1
         elif pluginType == 'BRDFVRayMtl':
-            _fixBRDFVRayMtl(attrs)
+            _fixBRDFVRayMtl(pluginDesc, attrs)
         elif pluginType == 'BRDFBump':
-            _fixBRDFBump(attrs)
+            _fixBRDFBump(pluginDesc, attrs)
         elif pluginType == 'BRDFLight':
             _fixBRDFLight(pluginDesc, attrs, vrsceneDict, addedPlugins)
         elif pluginType == 'BitmapBuffer':
@@ -339,7 +366,7 @@ def fixPluginParams(vrsceneDict: list[dict], forceDefaultUVChannel: bool):
     _normalizeMapSlots(vrsceneDict)
     _resolveUVWGenSelectFallbacks(vrsceneDict)
     _scaleBerconWorldSizes(vrsceneDict)
-    _scaleWorldEdgeLengths(vrsceneDict)
+    _moveWorldEdgeLengths(vrsceneDict)
 
 
 # UVWGenBercon.map modes whose coordinates are in scene units. '0' (Explicit Map Channel 2D)
@@ -404,29 +431,33 @@ def _scaleBerconWorldSizes(vrsceneDict: list[dict]):
             value = attrs.get(attrName)
             if isinstance(value, (int, float)) and not isinstance(value, bool):
                 attrs[attrName] = scaled(value)
+                anim_import.convertKeys(pluginDesc, attrName, scaled)
 
 
-# The tessellation wrappers whose 'edge_length' is in pixels when view-dependent and in scene
-# units otherwise.
-_EDGE_LENGTH_PLUGINS = ('GeomDisplacedMesh', 'GeomStaticSmoothedMesh')
+# The plugins whose edge length is in pixels when view-dependent and in scene units otherwise:
+# (use_globals, view dependent, edge length, addon-only scene-units edge length) attr names.
+_EDGE_LENGTH_ATTRS = {
+    'GeomDisplacedMesh':           ('use_globals', 'view_dep', 'edge_length', 'edge_length_world'),
+    'GeomStaticSmoothedMesh':      ('use_globals', 'view_dep', 'edge_length', 'edge_length_world'),
+    'SettingsDefaultDisplacement': (None, 'viewDependent', 'edgeLength', 'edgeLengthWorld'),
+}
 
 
-def _scaleWorldEdgeLengths(vrsceneDict: list[dict]):
-    """ Convert a world-space 'edge_length' (use_globals and view_dep off) from source scene units
-        to Blender scene units. Untagged in the plugin descriptions, as it is a length only then. """
-    metersScale = import_common.metersScaleOf(getPluginByType(vrsceneDict, 'SettingsUnitsInfo'))
-
+def _moveWorldEdgeLengths(vrsceneDict: list[dict]):
+    """ Move a scene-units edge length (use_globals and view dependence off) to the addon's
+        scene-units property. That one is distance-typed, so the import converts its units. """
     for pluginDesc in vrsceneDict:
         attrs = pluginDesc.get('Attributes')
-        if attrs is None or pluginDesc['ID'] not in _EDGE_LENGTH_PLUGINS:
+        if attrs is None or (attrNames := _EDGE_LENGTH_ATTRS.get(pluginDesc['ID'])) is None:
             continue
-        # An omitted flag is at V-Ray's default, which is on for both.
-        if bool(attrs.get('use_globals', True)) or bool(attrs.get('view_dep', True)):
+        useGlobals, viewDep, edgeLength, edgeLengthWorld = attrNames
+        # An omitted flag is at V-Ray's default, which is on for all of them.
+        if (useGlobals and bool(attrs.get(useGlobals, True))) or bool(attrs.get(viewDep, True)):
             continue
 
-        value = attrs.get('edge_length')
-        if isinstance(value, (int, float)) and not isinstance(value, bool):
-            attrs['edge_length'] = attribute_utils.scaleToSceneLengthUnit(value * metersScale, 'meters')
+        if edgeLength in attrs:
+            attrs[edgeLengthWorld] = attrs.pop(edgeLength)
+            anim_import.convertKeys(pluginDesc, edgeLength, renameTo=edgeLengthWorld)
 
 
 def _resolveUVWGenSelectFallbacks(vrsceneDict: list[dict]):
@@ -667,7 +698,8 @@ def radiansIfDegrees(attrDesc, attrValue):
 
 def applyUnits(attrDesc, attrValue, scaleDistance: bool):
     """ Unit transforms for an imported attr value: distance cm -> scene units (only when
-        scaleDistance), angle degrees -> radians, PERCENTAGE fraction -> percent.
+        scaleDistance), angle degrees -> radians, getValueConvFactor() scaling, e.g. PERCENTAGE
+        fraction -> percent.
 
         Not convertVRayValueToUI: that one runs at registration time with no scene, so it
         converts cm by a fixed 0.01, takes scalars only and ignores options.skipUnitScale. """
@@ -682,8 +714,8 @@ def applyUnits(attrDesc, attrValue, scaleDistance: bool):
     else:
         attrValue = radiansIfDegrees(attrDesc, attrValue)
 
-    if attrDesc.get("subtype") == "PERCENTAGE" and isScalar:
-        attrValue = attrValue * 100.0
+    if isScalar and (factor := attribute_utils.getValueConvFactor(attrDesc)) is not None:
+        attrValue = attrValue * factor
 
     return attrValue
 
@@ -791,7 +823,8 @@ def pluginAttrsToPropGroup(pluginDesc, propGroup, pluginType: str = None, scaleD
                 # A color/vector array property takes a sequence of matching length.
                 setattr(propGroup, attrName, attrValue[:len(currentValue)])
             else:
-                setattr(propGroup, attrName, type(currentValue)(attrValue))
+                with attribute_utils.ShowHiddenEnumItems():
+                    setattr(propGroup, attrName, type(currentValue)(attrValue))
 
             if animTargets is not None and attrName in animatedKeys and attrDesc is not None \
                     and attrDesc['type'] not in ('STRING', 'ENUM'):
@@ -1104,7 +1137,7 @@ def _setMatrixSocketValue(node: bpy.types.Node, attrSocketName: str, attrValue):
 
     m = Matrix()   # 4x4 identity
     try:
-        attribute_utils.fill3x3Transposed(m, rows)
+        matrix_utils.fill3x3Transposed(m, rows)
     except (TypeError, ValueError, IndexError):
         debug.printWarning(f"Import: unexpected MATRIX value shape for {node.name}.{attrSocketName}; left at identity")
         m = Matrix()
@@ -1185,7 +1218,8 @@ def _enumValueFor(attrDesc: dict, attrName: str, attrValue, pluginType: str):
 def _setNodeEnumProperty(attrDesc: dict, attrName: str, attrValue, pluginType: str, propGroup):
     """ Set value of Enum property of node """
     if (attrValue := _enumValueFor(attrDesc, attrName, attrValue, pluginType)) is not None:
-        setattr(propGroup, attrName, attrValue)
+        with attribute_utils.ShowHiddenEnumItems():
+            setattr(propGroup, attrName, attrValue)
 
 
 def _setNodePrimitiveProperty(attrName: str, attrValue, pluginType: str, propGroup):
@@ -1324,7 +1358,7 @@ def createLinkedNode(
     # A plugin whose output is chosen by an attribute value links to the matching socket of
     # the node it was remapped to. Skipped when the creator fell back to the source plugin's
     # own node, which has no such socket.
-    if outputAttr := getSelectedOutputAttr(connectedPlugin):
+    if (outputAttr := getSelectedOutputAttr(connectedPlugin)) and getattr(newNode, 'vray_plugin', '') != connectedPlugin['ID']:
         if outSocket := getOutputSocketByAttr(newNode, outputAttr):
             connectedPluginOutput = outSocket.name
 
@@ -1617,7 +1651,8 @@ def _mapSlotPairs(pluginType: str, pluginModule):
 
 def _normalizeMapSlots(vrsceneDict: list[dict]):
     """ Drop the map slots a source wrote out as NULL, then move a source '<name>' onto
-        '<name>_tex' for the '<name>' the addon excludes and has no property for.
+        '<name>_tex' for the '<name>' the addon excludes and has no property for, and a constant
+        '<name>_tex' the node has no value for onto '<name>'.
     """
     for pluginDesc in vrsceneDict:
         attrs = pluginDesc.get('Attributes')
@@ -1629,9 +1664,19 @@ def _normalizeMapSlots(vrsceneDict: list[dict]):
             if attrs.get(texAttr, None) == '':
                 del attrs[texAttr]
 
+            # The Cycles converter writes constants to slots like TexFresnel.fresnel_ior_tex (link only)
+            # and TexNormalBump.bump_tex_mult_tex (excluded), which have no socket value to hold them.
+            if texAttr in attrs and plainAttr not in attrs and not isPluginLink(attrs[texAttr]) \
+                    and (texAttr in excluded
+                         or pluginModule.ParametersByAttr[texAttr].get('options', {}).get('linked_only', False)):
+                attrs[plainAttr] = attrs.pop(texAttr)
+                continue
+
             if texAttr in attrs or plainAttr not in excluded or plainAttr not in attrs:
                 continue
             attrs[texAttr] = attrs[plainAttr]
+            if (keys := (pluginDesc.get('AnimatedKeys') or {}).get(plainAttr)) is not None:
+                pluginDesc['AnimatedKeys'][texAttr] = keys
 
 
 def _vrayDefaultsFor(pluginType: str, pluginModule, presentAttrs, stats = None) -> dict:
@@ -1770,6 +1815,9 @@ def _assignSocketValue(socket: bpy.types.NodeSocket, value):
     elif currentIsSeq and isinstance(value, (int, float)) and not isinstance(value, bool):
         # V-Ray treats a float in a color/texture slot as a uniform gray.
         socket.value = [float(value)] * len(current)
+    elif valueIsSeq and isinstance(current, float):
+        # And a color in a float slot as its intensity, as the TexColorToFloat collapse.
+        socket.value = sum(list(value)[:3]) / 3.0
     else:
         # Reconcile scalar type mismatches (e.g. a float value feeding an int socket).
         if isinstance(current, bool):

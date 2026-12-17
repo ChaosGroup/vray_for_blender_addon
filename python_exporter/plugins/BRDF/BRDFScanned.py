@@ -2,6 +2,10 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+import bpy, json, math, os, struct, queue
+from io import BufferedReader
+from pathlib import PurePath
+
 from vray_blender import debug
 from vray_blender.bin import VRayBlenderLib as vray
 from vray_blender.exporting import node_export as commonNodesExport
@@ -10,16 +14,11 @@ from vray_blender.exporting.tools import getInputSocketByAttr, getFarNodeLink
 from vray_blender.lib import path_utils, plugin_utils, sys_utils
 from vray_blender.lib.blender_utils import getShadowAttr, setShadowAttr
 from vray_blender.lib.defs import NodeContext, PluginDesc
-from vray_blender.lib.draw_utils import UIPainter
 from vray_blender.lib.names import Names
 from vray_blender.lib.sys_utils import getAppSdkLibPath
 from vray_blender.nodes.tools import isVrayNodeTree
 from vray_blender.nodes.utils import getVrayPropGroup, getNodeOfPropGroup, getOriginalNode
 from vray_blender.vray_tools.vray_proxy import PreviewAction, runVRayTools
-
-import bpy, json, math, os, struct, queue
-from io import BufferedReader
-from pathlib import PurePath
 
 plugin_utils.loadPluginOnModule(globals(), __name__)
 

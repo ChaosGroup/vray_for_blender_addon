@@ -27,6 +27,21 @@ def sceneName(attrs: dict, fallback: str) -> str:
     return fallback
 
 
+def scenePathKey(attrs: dict) -> str | None:
+    """ The hierarchy path from scene_name element [1] ("scene/A/B/leaf"), with the
+        "scene/" prefix stripped and empty segments dropped ("A/B/leaf"). The last
+        segment is the object itself; the preceding ones are its ancestor groups.
+        Returns None when there is no path (materials, RenderView, single-element). """
+    sceneName = attrs.get('scene_name')
+    if not (isinstance(sceneName, (list, tuple)) and len(sceneName) > 1):
+        return None
+    path = sceneName[1]
+    if not (isinstance(path, str) and path.startswith('scene/')):
+        return None
+    parts = [p for p in path[len('scene/'):].split('/') if p]
+    return '/'.join(parts) if parts else None
+
+
 # Material plugin types accepted as importable roots (in addition to wrappers and BRDFs).
 MATERIAL_ROOT_TYPES = {
     'MtlSingleBRDF',
@@ -203,3 +218,16 @@ def metersScaleOf(unitsInfo) -> float:
     if not unitsInfo:
         return 1.0
     return float(unitsInfo['Attributes'].get('meters_scale', 1.0)) or 1.0
+
+
+def isFlipAxisYUp(vrsceneDict, attrs: dict) -> bool:
+    """ The core's rule for the 'flip_axis' of GeomScatter and GeomEnmesh: 3 is Y up, 1 (automatic,
+        the default) follows SettingsUnitsInfo.scene_upDir. """
+    flipAxis = int(attrs.get('flip_axis', 1))
+    if flipAxis == 3:
+        return True
+    if flipAxis != 1:
+        return False
+    unitsInfo = getPluginByType(vrsceneDict, 'SettingsUnitsInfo')
+    upDir = unitsInfo['Attributes'].get('scene_upDir') if unitsInfo is not None else None
+    return isinstance(upDir, (list, tuple)) and len(upDir) >= 3 and upDir[1] > 0.9

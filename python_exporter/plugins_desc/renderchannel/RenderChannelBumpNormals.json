@@ -1,6 +1,6 @@
 
 {
-    "Desciption" : "RenderChannelBumpNormals",
+    "Description" : "RenderChannelBumpNormals",
     "ID" : "RenderChannelBumpNormals",
     "Name" : "Render Channel Bump Normals",
     "Parameters" : 

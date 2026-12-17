@@ -18,6 +18,9 @@ set(BLENDER_VER         ""  CACHE STRING  "Blender version in format major.minor
 if("${BLENDER_VER}" STREQUAL "")
     message(FATAL_ERROR "BLENDER_VER not defined - please set in format 'major.minor', e.g. 5.1")
 endif()
+if("${BLENDER_VER}" VERSION_LESS "5.0")
+    message(FATAL_ERROR "BLENDER_VER ${BLENDER_VER} is not supported - Blender 5.0 or later is required")
+endif()
 
 set(_default_addon_path "")
 if (WIN32)
@@ -41,6 +44,10 @@ set(WITH_CHAOS_SCATTER  ON  CACHE BOOL    "Install the Chaos Scatter add-on besi
 set(WITH_DYNAMIC_DEOPT  OFF CACHE BOOL    "Enable MSVS /dynamicdeopt")
 set(NANOBIND_LIBDIR     ""  CACHE STRING  "Path to Nanobind library")
 set_property(CACHE WITH_PROFILING PROPERTY STRINGS None Profiling Messages All)
+
+if (WITH_ASAN AND WITH_DYNAMIC_DEOPT)
+    message(FATAL_ERROR "WITH_ASAN and WITH_DYNAMIC_DEOPT must be used in separate builds")
+endif()
 
 if (MSVC)
     add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN NOGDI _CRT_SECURE_NO_WARNINGS)
@@ -274,6 +281,17 @@ set_target_properties(zmq::zmq PROPERTIES
 
 ####################################################
 # Open-source components
+
+if (WITH_ASAN)
+    # Starts ASan in Blender. VRayAsanLauncher makes it the first DLL the Blender process loads.
+    add_library(ASanBlenderBootstrap SHARED cmake/asan_bootstrap.cpp)
+    enable_asan(ASanBlenderBootstrap)
+    add_executable(VRayAsanLauncher cmake/asan_launcher.cpp)
+    target_link_libraries(VRayAsanLauncher ntdll)
+    if (INSTALL_LOCAL AND INSTALL_PREFIX)
+        install(TARGETS ASanBlenderBootstrap VRayAsanLauncher RUNTIME DESTINATION "${INSTALL_PREFIX}")
+    endif()
+endif()
 
 # VRayZmqWrapper
 add_subdirectory(zmq_wrapper)

@@ -13,7 +13,10 @@
         {
             "attr": "radius",
             "desc": "Determines the size of the area (in scene units) where the dirt effect is produced.",
-            "default": 0.1
+            "default": 0.1,
+            "ui": {
+                "spin_step": 0.01
+            }
         },
         {
             "attr": "distribution",
@@ -196,6 +199,7 @@
         {
             "attr": "affect_result_object_selector",
             "type": "TEMPLATE",
+            "//Comment": "empty_include_as_exclude: V-Ray CPU and GPU disagree on an empty inclusive affect_result_nodes list (VGPU-5718), so export it as exclusive like V-Ray for Maya.",
             "desc": "Allows excluding object from affecting the calculation of the dirt map. Excluded object will be considered \"invisible\" for the calculations of the dirt map.",
             "options": {
                 "template": {
@@ -203,6 +207,7 @@
                     "args": {
                         "bound_property": "affect_result_nodes",
                         "mode_bound_property": "affect_result_nodes_inclusive",
+                        "empty_include_as_exclude": true,
                         "filter_function": "filters.filterGeometries"
                     }
                 }

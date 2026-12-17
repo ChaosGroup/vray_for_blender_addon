@@ -5,13 +5,8 @@
 import bpy
 from vray_blender.ui.icons import getIcon
 from vray_blender.bin import VRayBlenderLib as vray
+from vray_blender.lib.sys_utils import getCELimitedFeatureMsg
 
-
-def getCELimitedFeatureMsg():
-    """ Return a standard message to display when a feature
-        is disabled in the Community Edition of the product.
-    """
-    return "This feature is not supported in V-Ray for Blender - Community Edition"
 
 def getLimitedFeatureDescription(defaultDescription: str):
     """ Return a standard description of a limited feature """

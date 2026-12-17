@@ -17,6 +17,10 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/../cmake")
 include(common_macros)
 
+if (PROJECT_IS_TOP_LEVEL AND WITH_ASAN)
+    set_build_configurations()
+endif()
+
 if (WITH_TESTS)
     # Vendored Catch2 v2.13.4 single header (this repo doesn't ship the v3 "amalgamated" distribution).
     set(CATCH2_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../xsdk/catch/catch_2_13_4" CACHE PATH "Path to Catch2 install dir")
@@ -118,6 +122,7 @@ add_compile_definitions(
 
 add_library(${PROJECT_NAME} STATIC "${SOURCES};${HEADERS}")
 target_link_libraries(${PROJECT_NAME} tsl::robin_map zmq::zmq)
+enable_asan(${PROJECT_NAME})
 
 if(WIN32 AND CMAKE_C_COMPILER_ID MATCHES "MSVC")
     # Disable warnings on external includes
@@ -145,6 +150,7 @@ endif()
 
 if (WITH_TESTS)
     add_executable("${PROJECT_NAME}Tests" "${HEADERS};${TESTS_SOURCES};${TESTS_HEADERS}")
+    enable_asan("${PROJECT_NAME}Tests")
 
     # An executable has to resolve these itself, unlike the .so. On RHEL8's glibc the pthread_*
     # and shm_*/sem_* that boost::interprocess and libzmq need are not in libc yet.

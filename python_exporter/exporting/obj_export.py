@@ -5,29 +5,30 @@
 import bpy
 import numpy as np
 
-from vray_blender.engine.renderer_ipr_viewport import VRayRendererIprViewport
-from vray_blender.engine.renderer_ipr_vfb import VRayRendererIprVfb
-from vray_blender.exporting import tools
+from vray_blender.exporting import enmesh_export, tools
 from vray_blender.exporting.smoke_export import SmokeExporter
+from vray_blender.exporting import volume_export
 from vray_blender.exporting.hair_export import HairExporter
 from vray_blender.exporting.fur_export import FurExporter
-from vray_blender.exporting.node_export import exportNodePlugin, fillNodePluginDesc
+from vray_blender.exporting.node_export import (exportLinkedSocket, exportNodePlugin, exportNodeTree,
+                                                exportPluginWithStats, exportVRayNode, fillNodePluginDesc)
 from vray_blender.exporting.node_exporters.geometry_node_export import exportVRayNodeDisplacement
-from vray_blender.exporting.plugin_tracker import getObjTrackId, log as trackerLog
+from vray_blender.exporting.plugin_tracker import TrackNode, TrackObj, getNodeTrackId, getObjTrackId, log as trackerLog
+from vray_blender.exporting.tools import EXPORTED_OBJECT_TYPES, getInputSocketByAttr, isModifierVisible, isObjectVisible
 from vray_blender.exporting.update_tracker import UpdateFlags, UpdateTarget, UpdateTracker
-from vray_blender.lib.blender_utils import geometryObjectIt, isNonGeometryExportedAsGeometry, TestBreak, isMaterialAssignedToObject
-from vray_blender.lib.defs import AttrPlugin, ExporterBase, ExporterContext, MeshData, PluginDesc
+from vray_blender.lib.blender_utils import geometryObjectIt, isGaussianSplatCloud, isNonGeometryExportedAsGeometry, TestBreak, isMaterialAssignedToObject
+from vray_blender.lib.defs import (AttrListValue, AttrPlugin, DataArray, ExporterBase, ExporterContext, MeshData,
+                                   NodeContext, PluginDesc)
 from vray_blender.lib import plugin_utils, export_utils
 from vray_blender.lib.names import Names
-from vray_blender import debug
+from vray_blender import debug, features
 from vray_blender.bin import VRayBlenderLib as vray
 from vray_blender.nodes import utils as NodesUtils
 from vray_blender.nodes.specials.selector import resolveSelectorNode
+from vray_blender.plugins.geometry.GeomMeshFile import getVRayProxyPluginName
 from vray_blender.plugins.geometry.VRayDecal import isPluginVRayDecal, getVRayDecalPluginName
 from vray_blender.plugins.light.LightMesh import getMeshLightGizmoChanges
-
-from vray_blender.exporting.node_export import *
-from vray_blender.exporting.plugin_tracker import TrackObj
+from vray_blender.vray_tools.vray_proxy import getProxyPreviewAppliedTransform
 
 
 DYNAMIC_GEOMETRY_TRI_THRESHOLD = 100000
@@ -49,13 +50,36 @@ class PointCloudData:
         self.renderType = self.TYPE_SPHERES
 
 
+class GaussianSplatData:
+    """ Zero-copy description of a Blender Gaussian splat point cloud for vray.exportGaussianSplats.
+        Every field points into the point cloud's attribute arrays.
+    """
+    # The attributes Blender's splat importers write (io/common/intern/gsplat.cc), and the
+    # data_type each must have for the C++ side to read it.
+    ATTRS = {
+        'position':      'FLOAT_VECTOR',
+        'radiance:base': 'FLOAT4',        # SH DC r, g, b + opacity
+        'scale':         'FLOAT_VECTOR',
+        'rotation':      'QUATERNION',    # w, x, y, z
+    }
+    SH_ATTR = "radiance:sh_{}"            # Higher-order SH coefficients, FLOAT_VECTOR each
 
-def _needsObjPropertiesExport(obj: bpy.types.Object, viewLayerEval: bpy.types.ViewLayer) -> bool:
+    def __init__(self, name):
+        self.name = name
+        self.positions    = DataArray()
+        self.radianceBase = DataArray()
+        self.scales       = DataArray()
+        self.rotations    = DataArray()
+        self.sh: list[DataArray] = []
+
+
+
+def _needsObjPropertiesExport(exporterCtx: ExporterContext, obj: bpy.types.Object) -> bool:
     """ Return True if the Blender Holdout or Indirect Only toggle is set and therefore
         requires VRayObjectProperties to be exported.
     """
     # See the NOTE in export_utils.exportObjProperties() re. view_layer_eval.
-    return obj.holdout_get(view_layer=viewLayerEval) or obj.indirect_only_get(view_layer=viewLayerEval)
+    return any(tools.holdoutGet(exporterCtx, obj, exporterCtx.dg.view_layer_eval))
 
 
 class GeometryExporter(ExporterBase):
@@ -138,7 +162,9 @@ class GeometryExporter(ExporterBase):
         # renumber the rest. Proxy export has no materials, so it keeps all.
         meshData = MeshData.fromMesh(mesh, name, None if self.isProxyExport else self.referencedAttrNames)
 
-        dynamicGeometry = (len(mesh.loop_triangles) > DYNAMIC_GEOMETRY_TRI_THRESHOLD) or isInstanced or (self.interactive and not self.fullExport)
+        dynamicGeometry = (len(mesh.loop_triangles) > DYNAMIC_GEOMETRY_TRI_THRESHOLD) \
+            or isInstanced or (name in self.persistedState.instancedMeshNames) \
+            or (self.interactive and not self.fullExport)
 
         meshData.options.forceDynamicGeometry = dynamicGeometry
         meshData.options.useSubsurfToOSD = tools.vrayExporter(self.ctx).subsurf_to_osd
@@ -177,6 +203,16 @@ class GeometryExporter(ExporterBase):
         pe = self.proxyExportSettings
         meshData.mtlIdOffset = pe.proxyMaterialSlotOffsets.get(meshData.name, 0)
 
+    def _exportProxyShaderNames(self, obj: bpy.types.Object, meshData: MeshData):
+        """Proxy export: name each material ID, the .vrmesh import makes a material slot per name."""
+        shaderNames = AttrListValue()
+        for i, slot in enumerate(obj.material_slots):
+            mtlId = meshData.mtlIdOffset + i
+            # An empty slot gets the generated name 3ds Max uses for unnamed material IDs.
+            shaderNames.append([mtlId, slot.material.name if slot.material else f"mtl{mtlId + 1}"])
+        if not shaderNames.isEmpty():
+            plugin_utils.updateValue(self.renderer, meshData.name, "shaders_names", shaderNames, animatable=False)
+
     def _exportNonMeshModifiers(self, obj: bpy.types.Object, exportGeometry: bool, isVisible: bool):
         """ Apply modifiers that do not change object's proper geometry. """
         for modifier in obj.modifiers:
@@ -189,7 +225,6 @@ class GeometryExporter(ExporterBase):
 
     def _exportParticleSystems(self, obj: bpy.types.Object, exportMesh: bool):
         ####  Export modifiers  ###
-        objTrackId = getObjTrackId(obj)
 
         for pmod in [m for m in obj.modifiers if m.type == 'PARTICLE_SYSTEM']:
             psys: bpy.types.ParticleSystem = pmod.particle_system
@@ -308,8 +343,12 @@ class GeometryExporter(ExporterBase):
 
                 geomPlugin = self._exportGeometrySockets(nodeCtx, nodeOutput, baseGeomPlugin, objTrackId)
 
-                # Track against the object, not against its data block. 
-                self.persistedState.objDataTracker.trackPluginOfObject(Names.object(obj, instance), geomPlugin.name)
+                # Track against the object, not against its data block. Only a wrapper belongs to the object,
+                # the base geometry it references can change, e.g. when an instance starts sharing a mesh.
+                if geomPlugin.name != baseGeomPlugin.name:
+                    self.persistedState.objDataTracker.trackPluginOfObject(Names.object(obj, instance), geomPlugin.name)
+                else:
+                    self.persistedState.objDataTracker.popObject(Names.object(obj, instance))
 
                 nodePlugin = exportNodePlugin(self, obj, geomPlugin, Names.object(obj, instance), self.objTracker, instance=instance, visible=isVisible)
                 export_utils.exportObjProperties(obj, nodeCtx.exporterCtx, nodeCtx.renderer, self.objTracker, nodeOutput, [nodePlugin.name])
@@ -317,19 +356,47 @@ class GeometryExporter(ExporterBase):
         return nodePlugin
 
 
-    def _exportMeshObject(self, evaluatedObj: bpy.types.Object, exportGeometry: bool, isVisible: bool, instance: bpy.types.DepsgraphObjectInstance, asyncExport, force=False):
+    def markMeshInstanced(self, dataName: str):
+        """ Export the scene pass's mesh 'dataName' as dynamic geometry from now on, because instances
+            reference it as well. Instance meshes are dynamic anyway, see _fillMeshData().
+        """
+        # A GeomInstancer copies static geometry into the scene once per instance. Only a mesh named
+        # after its data block is a GeomStaticMesh, see exportMesh().
+        if (dataName not in self.persistedState.instancedMeshNames) \
+                and (self.persistedState.objDataTracker.getPluginName(dataName) == dataName):
+            self.persistedState.instancedMeshNames.add(dataName)
+            plugin_utils.updateValue(self.renderer, dataName, "dynamic_geometry", 1)
+
+
+    def _exportMeshObject(self,
+                          evaluatedObj: bpy.types.Object,
+                          exportGeometry: bool,
+                          isVisible: bool,
+                          instance: bpy.types.DepsgraphObjectInstance,
+                          asyncExport,
+                          force = False,
+                          sharedDataName: str = None):
         assert evaluatedObj.is_evaluated or force, f"Evaluated object expected: {evaluatedObj.name}"
 
         objectName = Names.object(evaluatedObj, instance)
 
         baseGeomPlugin = None # Empty plugin attribute representing the object's geometry
 
-        meshDataName = Names.objectData(evaluatedObj, instance)
+        meshDataName = sharedDataName or Names.objectData(evaluatedObj, instance)
         dataExported = self.persistedState.objDataTracker.dataExported(meshDataName)
-        exportMesh = exportGeometry and (not self.fullExport or not dataExported)
+        # Shared geometry has already been brought up to date by the object that exported it.
+        exportMesh = (not sharedDataName) and exportGeometry and (not self.fullExport or not dataExported)
+
+        if sharedDataName and exportGeometry \
+                and ((ownDataName := Names.objectData(evaluatedObj, instance)) != sharedDataName):
+            # The instance's own copy is not re-exported while it shares, so forget it once it should have been,
+            # and it gets exported again if the instance stops sharing, see InstancerExporter._instanceGeometryNeedsExport().
+            # The plugin itself stays, because the instances of other instancers may still reference it.
+            self.persistedState.objDataTracker.popData(ownDataName)
+
         # Check if the object has valid geometry already exported.
         if exportMesh:
-            baseGeomPlugin = self._exportMesh(evaluatedObj, instance, meshDataName, asyncExport)
+            baseGeomPlugin = self.exportMesh(evaluatedObj, instance, meshDataName, asyncExport)
         else:
             # Here we want the base GeomStaticMesh plugin name, not the GeomDisplacedMesh or GeomStaticSmoothedMesh plugin name
             baseGeomPlugin = AttrPlugin(meshDataName)
@@ -363,7 +430,7 @@ class GeometryExporter(ExporterBase):
         objOutputNode = NodesUtils.getOutputNode(evaluatedObj.vray.ntree, 'OBJECT') if evaluatedObj.vray.ntree else None
         objDataTracker = self.persistedState.objDataTracker
 
-        if (not isGizmo) and (not self._isInstancerVisibilityDisabled(evaluatedObj)):
+        if (not isGizmo) and (not self.isInstancerVisibilityDisabled(evaluatedObj)):
             if objOutputNode and (self.fullExport or objTrackId in self.dgUpdates["shading"]):
                 nodePlugin = self._exportObjNodeTree(evaluatedObj, baseGeomPlugin, isVisible, instance)
             else:
@@ -372,6 +439,12 @@ class GeometryExporter(ExporterBase):
                     # The object has an OBJECT node tree but this update did not touch its shading,
                     # so reuse the GeomDisplacedMesh / GeomStaticSmoothedMesh exported for it earlier.
                     geomPlugin = AttrPlugin(objDataTracker.getEffectivePluginName(objectName, meshDataName) or '')
+
+                    # The wrapper is named after the object, so its instances share it. Point it at the mesh
+                    # used now, which changes when an instance starts or stops sharing the scene's mesh.
+                    if (wrapperName := objDataTracker.getObjectPluginName(objectName)) \
+                            and (baseName := objDataTracker.getPluginName(meshDataName)):
+                        self._setMeshAttrOfGeom(AttrPlugin(wrapperName), AttrPlugin(baseName))
                 else:
                     # No OBJECT node tree, so the base geometry is what the Node should reference.
                     # Drop any wrapper this object owned before its node tree was deleted.
@@ -398,7 +471,7 @@ class GeometryExporter(ExporterBase):
                 if nodePlugin is not None:
                     objPropsPluginName = Names.pluginObject("VRayObjectProperties", Names.object(evaluatedObj))
                     wasExported = objPropsPluginName in self.objTracker.getPlugins(objTrackId)
-                    if wasExported or _needsObjPropertiesExport(evaluatedObj, self.dg.view_layer_eval):
+                    if wasExported or _needsObjPropertiesExport(self, evaluatedObj):
                         export_utils.exportObjProperties(evaluatedObj, self, self.renderer, self.objTracker,
                                                          objOutputNode, [nodePlugin.name])
 
@@ -416,7 +489,7 @@ class GeometryExporter(ExporterBase):
         return True
 
     # Export a MESH object to GeomStaticMesh VRay plugin
-    def _exportMesh(self, evaluatedObj: bpy.types.Object, instance: bpy.types.DepsgraphObjectInstance, meshDataName: str, asyncExport: bool):
+    def exportMesh(self, evaluatedObj: bpy.types.Object, instance: bpy.types.DepsgraphObjectInstance, meshDataName: str, asyncExport: bool):
 
         if (mesh := self._meshFromObj(evaluatedObj)) is None:
             debug.printDebug(f"Object {evaluatedObj.name} can't be converted to mesh")
@@ -454,6 +527,8 @@ class GeometryExporter(ExporterBase):
 
         plugin_utils.createPlugin(self, meshDataName, "GeomStaticMesh")
         vray.exportGeometry(self.renderer, meshData, asyncExport)
+        if self.isProxyExport:
+            self._exportProxyShaderNames(evaluatedObj, meshData)
 
         # NOTE: the plugin is registered with the object tracker by the caller for every object
         # using this data block and not just for the one exporting it here.
@@ -490,8 +565,7 @@ class GeometryExporter(ExporterBase):
     # Export a MESH object to GeomMeshFile plugin
     def _exportVrayProxy(self, obj: bpy.types.Object, exportGeometry: bool, isVisible: bool, instance: bpy.types.DepsgraphObjectInstance = None, force=False):
         assert obj.is_evaluated or force
-        objectName = Names.object(obj)
-        pluginName = Names.pluginObject("vrayproxy", objectName)
+        pluginName = getVRayProxyPluginName(obj)
         isInstanced = instance is not None
         dataName = Names.objectData(obj, instance)
         trackedObjName = Names.object(obj, instance)
@@ -573,19 +647,22 @@ class GeometryExporter(ExporterBase):
 
         # Wrap the geometry in a Node so it picks up the object's transform and visibility.
         nodePlugin = exportNodePlugin(self, obj, AttrPlugin(geomName), Names.object(obj), self.objTracker, visible=isVisible)
-        objTrackId = getObjTrackId(obj)
-        self.objTracker.trackPlugin(objTrackId, geomName)
+        self.objTracker.trackPlugin(getObjTrackId(obj), geomName)
+        self.exportNodeObjProperties(obj, nodePlugin.name)
 
-        # Matte, surface and visibility properties, as for meshes (see _exportMeshObject).
+    def exportNodeObjProperties(self, obj: bpy.types.Object, nodePluginName: str):
+        """ Export the matte, surface and visibility properties of 'obj' for its Node 'nodePluginName',
+            as for meshes (see _exportMeshObject), for an object whose Node is exported elsewhere.
+        """
         objOutputNode = NodesUtils.getOutputNode(obj.vray.ntree, 'OBJECT') if obj.vray.ntree else None
         objPropsPluginName = Names.pluginObject("VRayObjectProperties", Names.object(obj))
-        wasExported = objPropsPluginName in self.objTracker.getPlugins(objTrackId)
-        if objOutputNode or wasExported or _needsObjPropertiesExport(obj, self.dg.view_layer_eval):
-            export_utils.exportObjProperties(obj, self, self.renderer, self.objTracker, objOutputNode, [nodePlugin.name])
+        wasExported = objPropsPluginName in self.objTracker.getPlugins(getObjTrackId(obj))
+        if objOutputNode or wasExported or _needsObjPropertiesExport(self, obj):
+            export_utils.exportObjProperties(obj, self, self.renderer, self.objTracker, objOutputNode, [nodePluginName])
             if not wasExported and not self.fullExport:
                 # V-Ray reads the node's object properties only when compiling its geometry, so
                 # linking them to an already compiled node needs a recompile.
-                vray.pluginReCreateAttr(self.renderer, nodePlugin.name, "geometry")
+                vray.pluginReCreateAttr(self.renderer, nodePluginName, "geometry")
 
     def _exportSplatClipMask(self, obj: bpy.types.Object, clipObj: bpy.types.Object, distance: float) -> AttrPlugin:
         """ Export a TexDistance plugin that measures the distance to clipObj, used as the
@@ -719,6 +796,52 @@ class GeometryExporter(ExporterBase):
                                 self.objTracker, instance=instance, isInstancer=False, visible=isVisible)
 
 
+    # Export a Gaussian splat POINTCLOUD (Blender 5.3+) to a GeomGaussians VRay plugin
+    def _exportGaussianSplats(self, obj: bpy.types.Object, exportGeometry: bool, isVisible: bool, instance: bpy.types.DepsgraphObjectInstance = None, force=False):
+        assert obj.is_evaluated or force, f"Evaluated object expected: {obj.name}"
+
+        pluginName = Names.objectData(obj, instance)
+        pointCloud = obj.data
+        attributes = pointCloud.attributes
+
+        if len(pointCloud.points) == 0:
+            return
+        if any((attributes.get(name) is None) or (attributes[name].data_type != dataType) for name, dataType in GaussianSplatData.ATTRS.items()):
+            debug.printWarning(f"Gaussian splat point cloud '{obj.name}' lacks the splat attributes, not exported")
+            return
+
+        # The user parameters come from the V-Ray Gaussians settings of the object, which are not
+        # tracked as geometry changes, so they are exported every time. An empty file makes
+        # GeomGaussians read the gs_* parameters; anim_offset and velocity_multiplier then have
+        # no effect, as they only apply to splats read from a file. Scale and flip_axis are kept
+        # at their defaults, so the render matches the splats Blender draws in the viewport.
+        gaussians = obj.vray.GeomGaussians
+        geomDesc = PluginDesc(pluginName, "GeomGaussians")
+        geomDesc.vrayPropGroup = gaussians
+        geomDesc.setAttribute("file", "")
+        geomDesc.setAttribute("scale", 1.0)
+        geomDesc.setAttribute("flip_axis", 0)
+        if clipObj := gaussians.clip_object.boundPropObj:
+            geomDesc.setAttribute("clipping_mask", self._exportSplatClipMask(obj, clipObj, gaussians.clip_distance))
+        export_utils.exportPlugin(self, geomDesc)
+
+        if exportGeometry:
+            data = GaussianSplatData(pluginName)
+            data.positions    = DataArray.fromAttribute(pointCloud, "position")
+            data.radianceBase = DataArray.fromAttribute(pointCloud, "radiance:base")
+            data.scales       = DataArray.fromAttribute(pointCloud, "scale")
+            data.rotations    = DataArray.fromAttribute(pointCloud, "rotation")
+            while ((shAttr := attributes.get(GaussianSplatData.SH_ATTR.format(len(data.sh)))) is not None) and (shAttr.data_type == 'FLOAT_VECTOR'):
+                data.sh.append(DataArray(shAttr.data[0].as_pointer(), len(shAttr.data)))
+
+            self.ts.timeThis("C++ export_gaussian_splats", lambda : vray.exportGaussianSplats(self.renderer, data, asyncExport = instance is None))
+
+            self.persistedState.objDataTracker.trackPluginOfData(Names.objectData(obj, instance), pluginName)
+
+        exportNodePlugin(self, obj, AttrPlugin(pluginName), Names.object(obj, instance),
+                                self.objTracker, instance=instance, isInstancer=False, visible=isVisible)
+
+
     def _hideInvisibleObjects(self):
         """ Hides the objects that should be exported because their geometry is needed, but are not rendered.
             These may be e.g. instancers.
@@ -758,6 +881,9 @@ class GeometryExporter(ExporterBase):
         # because they rely on the geometry plugins exported from the scene objects.
         self.furExporter.addFurObjectsForExport()
 
+        # Before the enmeshes of this pass and of the instance pass read the measured surfaces
+        enmesh_export.pruneSurfaceUVLengths(self)
+
         # Final render depsgraphs don't contain the instanced objects (only the instancers),
         # so the per-instance export happens later, in the instancer pass triggered by
         # the renderer after lights have been emitted.
@@ -769,7 +895,17 @@ class GeometryExporter(ExporterBase):
 
     def _exportObjects(self):
         # The dg.objects pass owns these; a referenced object NOT here is hidden and gets force-exported.
-        dgObjectIds = {getObjTrackId(o) for o in self.dg.objects}
+        dgObjectIds = self.dgObjectIds
+
+        # A geometry update of an object this pass does not export leaves its geometry behind, see
+        # PersistedState.objectsWithStaleGeometry.
+        staleGeometry = self.persistedState.objectsWithStaleGeometry
+        if staleGeometry and self.allObjectsChanged:
+            # Forget the objects deleted before this pass exported them again.
+            staleGeometry.intersection_update(getObjTrackId(o) for o in bpy.data.objects)
+        for obj in self.dgUpdatedObjects:
+            if ((trackId := getObjTrackId(obj)) in self.dgUpdates['geometry']) and (trackId not in dgObjectIds):
+                staleGeometry.add(trackId)
 
         def geometryForExport():
             if self.isProxyExport:
@@ -790,9 +926,10 @@ class GeometryExporter(ExporterBase):
             # Referenced (by a selector etc.) but hidden objects the pass above never yields; without
             # this their references resolve to empty plugins. The prepass already discovered them.
             # Snapshot the dict, because a forced export may re-register refs (a no-op) and must not mutate it
-            # mid-iteration. Lights are LightExporter._exportScene's to force-export, not this pass's.
+            # mid-iteration. Lights are LightExporter._exportScene's to force-export, not this pass's,
+            # and a projection camera's RenderView is ViewExporter's.
             for refTrackId, refObj in list(self.referencedObjects.items()):
-                if (refTrackId not in dgObjectIds) and (refObj.type != 'LIGHT'):
+                if (refTrackId not in dgObjectIds) and (refObj.type not in ('LIGHT', 'CAMERA')):
                     yield refObj.evaluated_get(self.dg)
 
         # Must precede the loop, because resolving tessellates curve targets and to_mesh() frees the
@@ -813,8 +950,10 @@ class GeometryExporter(ExporterBase):
                 objTrackId = getObjTrackId(obj)
                 forced = objTrackId not in dgObjectIds
                 isVisible = objTrackId in self.visibleObjects
-                exportGeometry = forced or export_utils.isObjectGeomUpdated(self, objTrackId)
+                exportGeometry = forced or export_utils.isObjectGeomUpdated(self, objTrackId) \
+                    or (objTrackId in staleGeometry)
                 self.exportObject(obj, exportGeometry, isVisible=isVisible, force=forced)
+                staleGeometry.discard(objTrackId)
 
             self.furExporter.exportFursOfObject(obj)
             self.exportProgress.update(self.engine)
@@ -827,26 +966,47 @@ class GeometryExporter(ExporterBase):
             obj.to_mesh_clear()
         self.objectsWithTempMeshes.clear()
 
+    def _isEmptyGeometryUpdated(self, obj: bpy.types.Object, objTrackId: int) -> bool:
+        """ True when the depsgraph reports an update of an Empty-backed geometry object which is
+            not a rename. The parameters of such an object live on the object itself, so their
+            edits are reported like a rename, by an update without flags. A rename alone needs no
+            export because the plugin names do not depend on the object name.
+        """
+        name = obj.original.name
+        renamed = self.persistedState.emptyGeometryNames.get(objTrackId, name) != name
+        self.persistedState.emptyGeometryNames[objTrackId] = name
+        return (objTrackId in self.dgUpdates['all']) and not renamed
+
     def exportObject(self,
                       evaluatedObj: bpy.types.Object,
                       exportGeometry: bool,
                       isVisible: bool,
                       instance: bpy.types.DepsgraphObjectInstance = None,
                       asyncExport = True,
-                      force = False):
+                      force = False,
+                      sharedDataName: str = None):
         """ Export an object based on its type.
 
             force=True is for a referenced object the dg.objects pass does not yield (hidden / disabled
             in renders): it skips the is_evaluated guard but keeps change-tracking, exporting it hidden.
+
+            sharedDataName names the geometry already exported for the same data block, by another
+            instance or by the scene pass. A mesh then exports only its Node, referencing that
+            geometry. Other object types ignore it and export their own.
         """
         assert isinstance(evaluatedObj, bpy.types.Object), "Only Blender 'Object' type accepted"
 
         objTrackId = getObjTrackId(evaluatedObj)
+        emptyGeometryUpdated = isNonGeometryExportedAsGeometry(evaluatedObj) \
+                                and self._isEmptyGeometryUpdated(evaluatedObj, objTrackId)
 
         # Mark the object as processed, even if it is not exported.
         # This ensures we can differentiate between objects already handled and new additions to the depsgraph.
+        # An instance export does not count, because it does not export the object's own geometry, which the
+        # scene pass exports only for a new object, see export_utils.isObjectGeomUpdated().
         alreadyProcessed = objTrackId in self.persistedState.processedObjects
-        self.persistedState.processedObjects.add(objTrackId)
+        if instance is None:
+            self.persistedState.processedObjects.add(objTrackId)
 
         if force:
             # Re-export when full, first-seen, or changed this cycle (dg.updates includes hidden
@@ -868,6 +1028,7 @@ class GeometryExporter(ExporterBase):
             if (not self.fullExport) \
                     and not exportGeometry \
                     and objTrackId not in self.dgUpdates['transform'] \
+                    and objTrackId not in self.dgUpdates['animated'] \
                     and not export_utils.isObjectTreeUpdated(self, evaluatedObj) \
                     and (objTrackId not in self.objectsWithUpdatedVisibility) \
                     and (objTrackId not in self.objectsWithUpdatedHoldout) \
@@ -876,8 +1037,10 @@ class GeometryExporter(ExporterBase):
                     and (UpdateFlags.NONE == UpdateTracker.getObjUpdate(UpdateTarget.OBJECT_MTL_OPTIONS, evaluatedObj)) \
                     and (objTrackId not in self.addedGizmos) \
                     and (objTrackId not in self.removedGizmos) \
-                    and not (isNonGeometryExportedAsGeometry(evaluatedObj) and (objTrackId in self.dgUpdates['all'])) \
+                    and not emptyGeometryUpdated \
                     and not (tools.isObjectChaosScatter(evaluatedObj) and self._chaosScatterNeedsUpdate(evaluatedObj, objTrackId)) \
+                    and not (features.isEnabled(features.Feature.VOLUMES) and volume_export.shaderNeedsUpdate(self, evaluatedObj)) \
+                    and not (tools.isObjectVRayEnmesh(evaluatedObj) and enmesh_export.enmeshNeedsUpdate(self, evaluatedObj)) \
                     and instance is None:
                 return False
 
@@ -895,6 +1058,7 @@ class GeometryExporter(ExporterBase):
 
         match evaluatedObj.type:
             case 'MESH'| 'META' | 'SURFACE' | 'FONT' | 'CURVE':
+                # Keep tools.isObjectClipper() and tools.isEnmeshSurfaceObject() in step with this dispatch.
                 if tools.isObjectChaosScatter(evaluatedObj):
                     # Pre-5.1 the scatter carrier is a vertices-only Mesh (a PointCloud cannot
                     # be sized from Python there); route it like the POINTCLOUD case below.
@@ -905,30 +1069,46 @@ class GeometryExporter(ExporterBase):
                     self._exportVrayScene(evaluatedObj, isVisible, instance, force)
                 elif tools.isObjectVrayProxy(evaluatedObj):
                     self._exportVrayProxy(evaluatedObj, exportGeometry, isVisible, instance, force)
+                elif features.isEnabled(features.Feature.VOLUMES) and (fluidMod := volume_export.getGasDomain(evaluatedObj)):
+                    nodePlugin = volume_export.VolumeExporter(self).exportGasDomain(evaluatedObj, fluidMod, exportGeometry, isVisible)
+                    self.exportNodeObjProperties(evaluatedObj, nodePlugin.name)
                 elif tools.isObjectVRayDecal(evaluatedObj):
                     self.exportVRayDecal(evaluatedObj, isVisible, instance)
                     # A decal is exported as a VRayDecal plugin and has no Node of its own.
                     # Reporting it as exported would make the instance pass reference a Node
                     # plugin that is never created.
                     exported = False
+                elif tools.isObjectVRayEnmesh(evaluatedObj):
+                    exported = enmesh_export.exportEnmesh(self, evaluatedObj, isVisible)
                 elif not tools.isObjectNonMeshClipper(evaluatedObj):
-                    exported = self._exportMeshObject(evaluatedObj, exportGeometry, isVisible, instance, asyncExport, force)
+                    exported = self._exportMeshObject(evaluatedObj, exportGeometry, isVisible, instance, asyncExport, force,
+                                                      sharedDataName)
                 else:
                     # This is a clipper object that should not be drawn - it has no Node plugin either
                     self.hiddenObjects.append(evaluatedObj)
                     exported = False
 
-                # In addition to the exported mesh, export clipper settings for it
-                self._exportClipper(evaluatedObj)
+                # In addition to the exported mesh, export clipper settings for it. Instanced clippers
+                # are exported by the instance pass, see InstancerExporter._exportClipperInstance().
+                # Like a hidden light or decal, a hidden clipper does not cut, e.g. one exported only because
+                # a selector references it. syncObjVisibility() switches it on and off in IPR.
+                if instance is None:
+                    self.exportClipper(evaluatedObj, enabled=isVisible, clipMeshUpdated=exportGeometry and exported)
 
             case 'POINTCLOUD':
                 if tools.isObjectChaosScatter(evaluatedObj):
                     from vray_blender.exporting import scatter_export
                     scatter_export.exportChaosScatter(self, evaluatedObj, isVisible, force)
+                elif isGaussianSplatCloud(evaluatedObj):
+                    self._exportGaussianSplats(evaluatedObj, exportGeometry, isVisible, instance, force)
                 else:
                     self._exportPointCloud(evaluatedObj, exportGeometry, isVisible, instance, force)
             case "VOLUME":
-                SmokeExporter(self).exportVolume(evaluatedObj, exportGeometry, isVisible)
+                if features.isEnabled(features.Feature.VOLUMES):
+                    if nodePlugin := volume_export.VolumeExporter(self).exportVolumeObject(evaluatedObj, exportGeometry, isVisible, instance):
+                        self.exportNodeObjProperties(evaluatedObj, nodePlugin.name)
+                else:
+                    SmokeExporter(self).exportVolume(evaluatedObj, exportGeometry, isVisible)
             case 'CURVES':
                 if not evaluatedObj.vray.isVRayFur:
                     self._exportCurves(evaluatedObj, exportGeometry, isVisible, instance, force)
@@ -962,13 +1142,26 @@ class GeometryExporter(ExporterBase):
         return (objTrackId in self.dgUpdates['all']) or scatter_export.scatterNeedsUpdate(self, obj)
 
 
-    def _exportClipper(self, clipperObj: bpy.types.Object):
-        pluginName = Names.pluginObject("clipper", Names.object(clipperObj))
+    def exportClipper(self, clipperObj: bpy.types.Object, instance: bpy.types.DepsgraphObjectInstance = None,
+                      clipMeshNodeName: str = None, enabled: bool = True, clipMeshUpdated: bool = False) -> str | None:
+        """ Export the VRayClipper of 'clipperObj', or of one of its instances when 'instance' is set.
+            'clipMeshNodeName' overrides the object's own Node as the clip mesh and has to be exported
+            already. 'clipMeshUpdated' tells that the clip mesh geometry was re-exported in this update.
+
+            Returns the name of the exported VRayClipper, or None when the clipper is disabled or has
+            no clip mesh.
+        """
+        pluginName = tools.getVRayClipperPluginName(clipperObj, instance)
         plDesc = PluginDesc(pluginName, "VRayClipper")
         vrayClipper = clipperObj.vray.VRayClipper
         plDesc.vrayPropGroup = vrayClipper
 
-        if vrayClipper.enabled:
+        # A mesh clipper whose object has no mesh of its own, e.g. one whose geometry nodes output only
+        # instances, clips nothing. V-Ray GPU breaks the cuts of all other clippers when given one.
+        hasClipMesh = (not vrayClipper.use_obj_mesh) or (clipMeshNodeName is not None) \
+                      or self._hasOwnClipMesh(clipperObj)
+
+        if vrayClipper.enabled and hasClipMesh:
             mtlPlugin = AttrPlugin()
 
             # As in the other V-Ray integrations, the cut surfaces are shaded with the clipper
@@ -989,8 +1182,9 @@ class GeometryExporter(ExporterBase):
 
             clipMeshPlugin = AttrPlugin()
             if vrayClipper.use_obj_mesh:
-                clipMeshNodeName = Names.vrayNode(Names.object(clipperObj))
-                plugin_utils.forwardDeclarePlugin(self, clipMeshNodeName, 'Node')
+                if clipMeshNodeName is None:
+                    clipMeshNodeName = Names.vrayNode(Names.object(clipperObj))
+                    plugin_utils.forwardDeclarePlugin(self, clipMeshNodeName, 'Node')
                 clipMeshPlugin = AttrPlugin(clipMeshNodeName)
 
                 if not vrayClipper.fill_cavities:
@@ -1000,21 +1194,42 @@ class GeometryExporter(ExporterBase):
 
             # 'exclusion_nodes' is set by the exclusion_selector template
             plDesc.setAttributes({
+                "enabled"           : enabled,
                 "clip_mesh"         : clipMeshPlugin,
-                "transform"         : clipperObj.matrix_world,
+                "transform"         : clipperObj.matrix_world if instance is None else instance.matrix_world,
                 "material"          : mtlPlugin,
             })
 
+            if vrayClipper.use_obj_mesh and clipMeshUpdated and self.interactive and not self.fullExport:
+                # In IPR V-Ray keeps clipping with the old mesh when only the mesh changes - the clipper
+                # is not re-initialized, and even if it were, it would get the old mesh from a cache.
+                # A re-created clipper reads it anew. This is what the other V-Ray integrations do as well.
+                vray.pluginRemove(self.renderer, pluginName)
+
             export_utils.exportPlugin(self, plDesc)
-            self.objTracker.trackPlugin(getObjTrackId(clipperObj), pluginName)
+            if instance is None:
+                # A clipper instance is owned by the instance pass, see InstancerExporter._exportClipperInstance().
+                self.objTracker.trackPlugin(getObjTrackId(clipperObj), pluginName)
             if not mtlPlugin.isEmpty():
                 self.objTracker.trackPlugin(getObjTrackId(clipperObj), mtlPlugin.name)
+            return pluginName
         elif self.interactive:
             # Plugins are only tracked  in interactive render mode
-            objPluigns = self.objTracker.getPlugins(getObjTrackId(clipperObj))
+            objTrackId = getObjTrackId(clipperObj)
+            objPluigns = self.objTracker.getPlugins(objTrackId)
 
-            for pluginName in [name for name in objPluigns if name.startswith("clipper@")]:
+            for pluginName in [name for name in objPluigns if tools.isPluginVRayClipper(name)]:
                 vray.pluginRemove(self.renderer, pluginName)
+                self.objTracker.forgetPlugin(objTrackId, pluginName)
+
+        return None
+
+
+    def _hasOwnClipMesh(self, clipperObj: bpy.types.Object):
+        """ True when the object's own Node has been exported with geometry, see _exportMeshObject(). """
+        meshDataName = Names.objectData(clipperObj)
+        return self.persistedState.objDataTracker.dataExported(meshDataName) \
+               and not self.isInstancerVisibilityDisabled(clipperObj)
 
 
     # Remove plugins associated with object node tree
@@ -1068,6 +1283,7 @@ class GeometryExporter(ExporterBase):
         for objTrackId in diff:
             self.persistedState.scatterModelsByCarrier.pop(objTrackId, None)
             self.persistedState.scatterCollectionsByCarrier.pop(objTrackId, None)
+            self.persistedState.instancingEnmeshSources.pop(objTrackId, None)
             self._forgetObjNodes(objTrackId)
 
             for pluginName in self.objTracker.getOwnedPlugins(objTrackId):
@@ -1163,7 +1379,7 @@ class GeometryExporter(ExporterBase):
 
         def syncHoldout(obj, objTrackId):
             # Diff Holdout / Indirect Only here too, alongside visibility (see holdoutState).
-            holdoutState = (obj.holdout_get(), obj.indirect_only_get())
+            holdoutState = tools.holdoutGet(self, obj)
             if holdoutState != self.persistedState.holdoutState.get(objTrackId):
                 self.objectsWithUpdatedHoldout.add(objTrackId)
                 self.persistedState.holdoutState[objTrackId] = holdoutState
@@ -1185,18 +1401,19 @@ class GeometryExporter(ExporterBase):
                 if pluginName.startswith("node@"):
                     plugin_utils.updateValue(self.renderer, pluginName, "visible", isShown and not isInstanced)
                     trackerLog(f"{'SHOW' if isShown else 'HIDE'} : {objTrackId} => {pluginName}")
-                elif pluginName.endswith("@PhxShaderSim") or isPluginVRayDecal(pluginName):
+                elif pluginName.endswith("@PhxShaderSim") or isPluginVRayDecal(pluginName) \
+                        or tools.isPluginVRayClipper(pluginName):
                     plugin_utils.updateValue(self.renderer, pluginName, "enabled", isShown and not isInstanced)
                     trackerLog(f"{'SHOW' if isShown else 'HIDE'} : {objTrackId} => {pluginName}")
 
         if self.fullExport or self.structuralUpdate or localViewChanged:
-            # The depsgraph does not include collections, so the scene is the source of truth here.
-            # One pass computes the new visible set and syncs the plugins; wasShown is compared
-            # against the previous cycle's set, so building the new one as we go is safe.
+            # The depsgraph does not include collections, so the scene and its background sets are the
+            # source of truth here. One pass computes the new visible set and syncs the plugins;
+            # wasShown is compared against the previous cycle's set, so building the new one as we go is safe.
             prevVisibleObjects = self.persistedState.visibleObjects
             currentVisibleObjects = set()
 
-            for obj in self.ctx.scene.objects:
+            for obj in self.sceneObjects:
                 objTrackId = getObjTrackId(obj)
                 isShown = isShownNow(obj)
 
@@ -1302,7 +1519,7 @@ class GeometryExporter(ExporterBase):
             gizmoTracker.forget(objTrackId)
 
 
-    def _isInstancerVisibilityDisabled(self, obj: bpy.types.Object):
+    def isInstancerVisibilityDisabled(self, obj: bpy.types.Object):
         """ Return whether the object is an instancer that is explicitly hidden as instancer.
 
             The notion of instancer visibility is different from the object visibility. Object visibility

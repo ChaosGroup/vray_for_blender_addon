@@ -6,7 +6,6 @@ import bpy
 import json
 import threading
 from collections import deque
-from typing import Optional
 
 from vray_blender.engine.zmq_process import ZMQProcess
 from vray_blender.lib import sys_utils, image_utils
@@ -38,6 +37,9 @@ class _Event:
     VFBRenderRegionChanged  = 19    # Mirror VFB render region changes to scene.render.border_*
     RenderProdRequest       = 20    # VFB requested a prod render; route through vray.render so the overwrite check runs
     UndoPush                = 21    # Push an undo step for the scene changes made by a render job
+    RenderVantageAnimation  = 22    # Render the animation in Vantage
+    RenderConfirmResult     = 23    # The user answered the dialog shown before a prod render
+    VFBCameraSelected       = 24    # A camera was picked from the dropdown of a VFB render button
 
 DrawHandlers = []
 
@@ -74,6 +76,11 @@ class _VfbEventHandler:
         # syncVfbRenderRegionFromScene(). Used to deduplicate redundant sends and to
         # break the VFB -> scene.render.border_* -> depsgraph_update_pre -> VFB feedback loop.
         self._lastSentVfbRenderRegion = None
+
+        # Prod renders waiting for the user to answer the confirmation dialog shown by the
+        # V-Ray server. Maps the request id to the startProdRender() arguments.
+        self._pendingRenderConfirmations: dict[int, tuple[str, UIRegionContext]] = {}
+        self._nextRenderConfirmationId = 1
 
 
     def addEvent(self, eventType, *args, **kwargs):
@@ -112,6 +119,7 @@ class _VfbEventHandler:
             self._lightMixSettings = None
             self._lastVfbRenderRegion = None
             self._lastSentVfbRenderRegion = None
+            self._pendingRenderConfirmations = {}
 
 
     def stop(self):
@@ -151,14 +159,59 @@ class _VfbEventHandler:
             # This could happen if the user clicks several times in rapid succession on the
             # 'Start Prod Render' VFB button
             return
+
+        # This status message should ideally be printed right before the rendering starts but here is the last
+        # chance for it to be shown BEFORE the render job is complete. Once the job starts, no updates to the UI
+        # will be made until it's finished.
+        debug.report('INFO', 'Started render job. Blender UI will be unresponsive until the rendering is complete')
+
         self.stopViewportRender()
         self.stopInteractiveRender()
         self.addEvent(_Event.RenderProd, forceAnimationMode=forceAnimationMode, uiRegionContext=uiRegionContext)
 
-    def requestProdRender(self):
+    def requestRenderConfirmation(self, title: str, lines: list[str], showAlwaysAsk: bool, confirmButtonText: str,
+                                  forceAnimationMode: str, uiRegionContext: UIRegionContext):
+        """ Ask the user to confirm a production render in a dialog shown by the V-Ray server.
+            If the user confirms, the render is started with the given startProdRender() arguments.
+
+            @param title - the first, bold line of the message
+            @param lines - the rest of the message, one paragraph per item
+            @param showAlwaysAsk - show the 'Always ask me.' checkbox for the output_overwrite_warn preference
+            @param confirmButtonText - label of the button that proceeds with the render
+        """
+        from vray_blender.bin import VRayBlenderLib as vray
+
+        with self._lock:
+            requestId = self._nextRenderConfirmationId
+            self._nextRenderConfirmationId += 1
+            self._pendingRenderConfirmations[requestId] = (forceAnimationMode, uiRegionContext)
+
+        dialog = {
+            'type': 'RenderConfirmDialog',
+            'requestId': requestId,
+            'title': title,
+            'lines': lines,
+            'showAlwaysAsk': showAlwaysAsk,
+            'confirmButtonText': confirmButtonText
+        }
+        vray.showUserDialog(json.dumps(dialog))
+
+    def onUserDialogResult(self, resultJson: str):
+        """ Queue the user's answer to a dialog shown by the V-Ray server. Called from a non-main thread. """
+        result = json.loads(resultJson)
+
+        match result.get('type'):
+            case 'RenderConfirmDialog':
+                self.addEvent(_Event.RenderConfirmResult, result['requestId'], result['accepted'], result['alwaysAsk'])
+            case _:
+                debug.printError(f"Unknown user dialog result: {resultJson}")
+
+    def requestProdRender(self, useViewportView=False):
         """ Request a production render from the VFB. Unlike startProdRender(), this routes the
             request through the vray.render operator so that the output-overwrite check (and its
             confirmation dialog) run, exactly as when rendering is started from the Blender UI.
+
+            @param useViewportView - render the 3D view instead of the scene camera
         """
         from vray_blender.engine.renderer_prod import VRayRendererProd
 
@@ -167,10 +220,20 @@ class _VfbEventHandler:
             # This could happen if the user clicks several times in rapid succession on the
             # 'Start Prod Render' VFB button
             return
-        self.addEvent(_Event.RenderProdRequest)
+        self.addEvent(_Event.RenderProdRequest, useViewportView=useViewportView)
 
     def stopVantageLiveLink(self):
         self.addEvent(_Event.RenderVantageStop)
+
+    def startVantageAnimation(self, uiRegionContext: UIRegionContext = None):
+        """ Render the animation in Vantage as a production render job. """
+        from vray_blender.engine.renderer_prod import VRayRendererProd
+
+        if self._isEventInQueue(_Event.RenderVantageAnimation) or VRayRendererProd.isActive():
+            return
+        self.stopViewportRender()
+        self.stopInteractiveRender()
+        self.addEvent(_Event.RenderVantageAnimation, forceAnimationMode='ANIMATION', uiRegionContext=uiRegionContext)
 
     def exportVrscene(self, uiRegionContext: UIRegionContext):
         """ Export .vrscene """
@@ -232,6 +295,10 @@ class _VfbEventHandler:
                     return
             self._lastVfbRenderRegion = payload
         self.addEvent(_Event.VFBRenderRegionChanged)
+
+    def onVfbCameraSelected(self, itemId: int, sourceButton: int):
+        """ Queue a pick from the camera dropdown of a VFB render button """
+        self.addEvent(_Event.VFBCameraSelected, itemId, sourceButton)
 
     def setLightMixSupported(self, supported: bool):
         """ Mark LightMix settings as supported """
@@ -346,7 +413,10 @@ class _VfbEventHandler:
                 case _Event.RenderProdRequest:
                     # Route the VFB-initiated prod render through the operator so its output-overwrite
                     # check and confirmation dialog run, just like a render started from the Blender UI.
-                    bpy.ops.vray.render('INVOKE_DEFAULT')
+                    bpy.ops.vray.render('INVOKE_DEFAULT', **event.kwargs)
+
+                case _Event.RenderConfirmResult:
+                    self._handleRenderConfirmResult(*event.args)
 
                 case _Event.ExportVrscene:
                     processed = self.startProdRenderSync(ProdRenderMode.EXPORT_VRSCENE, *event.args, **event.kwargs)
@@ -356,6 +426,9 @@ class _VfbEventHandler:
 
                 case _Event.ExportProxy:
                     processed = self.startProdRenderSync(ProdRenderMode.EXPORT_PROXY, *event.args, **event.kwargs)
+
+                case _Event.RenderVantageAnimation:
+                    processed = self.startProdRenderSync(ProdRenderMode.VANTAGE_ANIMATION, *event.args, **event.kwargs)
 
                 case _Event.RenderInteractive:
                     self.setLightMixSupported(True)
@@ -391,6 +464,9 @@ class _VfbEventHandler:
                 case _Event.UndoPush:
                     processed = self._pushUndoStep(*event.args)
 
+                case _Event.VFBCameraSelected:
+                    self._handleVfbCameraSelected(*event.args)
+
         except Exception as ex:
             debug.printExceptionInfo(ex, "VfbEventHandler::_handleQueuedEvent()")
             # If the processing failed with an error, the event is still considered processed
@@ -398,6 +474,21 @@ class _VfbEventHandler:
         with self._lock:
             if processed:
                 self._eventQueue.popleft()
+
+
+    def _handleRenderConfirmResult(self, requestId: int, accepted: bool, alwaysAsk: bool):
+        with self._lock:
+            pendingRender = self._pendingRenderConfirmations.pop(requestId, None)
+
+        if pendingRender is None:
+            # The request was dropped, e.g. because a new scene was loaded in the meantime
+            return
+
+        if not alwaysAsk:
+            getVRayPreferences().output_overwrite_warn = False
+
+        if accepted:
+            self.startProdRender(*pendingRender)
 
 
     def changeViewportModeSync(self, newMode: str):
@@ -470,6 +561,28 @@ class _VfbEventHandler:
         if (renderMode == ProdRenderMode.RENDER) and (not renderCamerasHaveSameType(forceAnimationMode)):
             return True
 
+        if renderMode == ProdRenderMode.EXPORT_VRSCENE:
+            useAnimation = getVRayPreferences().animationSettingsVrsceneExport.exportAnimation
+        elif forceAnimationMode == 'AUTO':
+            useAnimation = scene.vray.Exporter.animation_mode == 'ANIMATION'
+        else:
+            useAnimation = (forceAnimationMode == 'ANIMATION')
+
+        isRenderJob = (renderMode == ProdRenderMode.RENDER)
+
+        if isRenderJob and useAnimation and (errMsg := scene.vray.Exporter.fileOutputFramesError()):
+            debug.reportError(errMsg)
+            return True
+
+        # Blender saves the output after compositing
+        blenderOutput = isRenderJob and scene.vray.Exporter.useBlenderOutput()
+        # Blender renders the animation one frame per job, so that it composites every frame
+        blenderDrivesAnimation = isRenderJob and useAnimation and scene.vray.Exporter.blenderDrivesAnimation()
+
+        # Another scene may have been made active since the flag was last set
+        from vray_blender.engine import syncImageSaveFlag
+        syncImageSaveFlag(scene)
+
         # Lock the UI for the duration of the job. If the UI is not locked while a render job is running
         # in a timer callback, an access violation may occur in Blender.
         scene.render.use_lock_interface = True
@@ -485,14 +598,7 @@ class _VfbEventHandler:
         VRayRendererProd.fakeViewLayerKeyframe = None
         VRayRendererProd.uiRegionContext = uiRegionContext
 
-        if renderMode == ProdRenderMode.EXPORT_VRSCENE:
-            useAnimation = getVRayPreferences().animationSettingsVrsceneExport.exportAnimation
-        elif forceAnimationMode == 'AUTO':
-            useAnimation = scene.vray.Exporter.animation_mode == 'ANIMATION'
-        else:
-            useAnimation = (forceAnimationMode == 'ANIMATION')
-
-        if useAnimation:
+        if useAnimation and not blenderDrivesAnimation:
             # Workaround: Ensure rendering initiates for every view layer, including those disabled at the current frame.
             # If view_layers["viewLayerName"].use is False on the intended first frame, rendering for that view layer does not start.
             # To prevent this, insert a keyframe setting view_layer.use=True just before the first keyframed frame for each view layer.
@@ -514,13 +620,20 @@ class _VfbEventHandler:
 
                 setFloatFrame(scene, VRayRendererProd.fakeViewLayerKeyframe)
 
-        bpy.ops.render.render('EXEC_DEFAULT' if block else 'INVOKE_DEFAULT', use_viewport=True)
+        execMode = 'EXEC_DEFAULT' if block else 'INVOKE_DEFAULT'
+        if blenderDrivesAnimation:
+            bpy.ops.render.render(execMode, use_viewport=True, animation=True)
+        elif blenderOutput:
+            bpy.ops.render.render(execMode, use_viewport=True, write_still=True)
+        else:
+            bpy.ops.render.render(execMode, use_viewport=True)
 
         renderModeName = {
             ProdRenderMode.CLOUD_SUBMIT: "Submit to cloud",
             ProdRenderMode.EXPORT_VRSCENE: "Scene export",
             ProdRenderMode.RENDER: "Render",
-            ProdRenderMode.EXPORT_PROXY: "Proxy export"
+            ProdRenderMode.EXPORT_PROXY: "Proxy export",
+            ProdRenderMode.VANTAGE_ANIMATION: "Vantage animation render"
         }[renderMode]
         bpy.context.preferences.view.render_display_type = lastRenderDisplayType
 
@@ -582,6 +695,46 @@ class _VfbEventHandler:
             handleVfbMenuAction(mode, targetName, objectName, distance)
         except Exception as ex:
             debug.printExceptionInfo(ex, "VfbEventHandler::_handleVfbMenu()")
+
+    def _handleVfbCameraSelected(self, itemId: int, sourceButton: int):
+        """ Apply a pick from the camera dropdown of a VFB render button. The last item is
+            "Viewport", the others are camera names.
+
+            Render button: make the picked camera the scene camera and start a production render,
+            or render the 3D view for "Viewport".
+            Interactive button: lock the VFB IPR to the picked camera, or let it follow the
+            viewport again for "Viewport". Starts the IPR if it isn't running.
+        """
+        from vray_blender.engine.render_engine import VRayRenderEngine
+        from vray_blender.engine.renderer_ipr_vfb import VRayRendererIprVfb
+
+        SOURCE_BUTTON_INTERACTIVE = 1   # VRay::VRayRenderer::VFBSourceButton::InteractiveRendering
+
+        items = VRayRendererIprVfb._cameraSelectionItems
+        if not (0 <= itemId < len(items)):
+            # The list changed after the menu was shown.
+            return
+
+        cameraName = items[itemId] if itemId < len(items) - 1 else None
+
+        if sourceButton != SOURCE_BUTTON_INTERACTIVE:
+            if cameraName and (camera := bpy.context.scene.objects.get(cameraName)):
+                bpy.context.scene.camera = camera
+            self.requestProdRender(useViewportView=(cameraName is None))
+            return
+
+        VRayRendererIprVfb._vfbSelectedCameraName = cameraName
+
+        if VRayRendererIprVfb.isActive():
+            # Nothing changed in the scene, so this export only updates the view.
+            VRayRenderEngine.iprRenderer.exportScene()
+        else:
+            try:
+                self._startInteractiveRender(None)
+            finally:
+                if not VRayRendererIprVfb.isActive():
+                    # Not started (e.g. no 3D viewport). Don't lock the next session to this camera.
+                    VRayRendererIprVfb._vfbSelectedCameraName = None
 
     def _addRenderElementToScene(self, renderElementType: int):
         """ Add a render element to the world node tree from a VFB button click.
@@ -654,7 +807,8 @@ class _VfbEventHandler:
         # is in free navigation (non-camera), so ignore region changes coming from the VFB.
         if VRayRendererIprVfb.isActive():
             uiCtx = VRayRendererIprBase.getActiveUIRegionContext()
-            if uiCtx is not None and uiCtx.region3d.view_perspective != 'CAMERA':
+            if uiCtx is not None and uiCtx.region3d.view_perspective != 'CAMERA' \
+                    and not VRayRendererIprVfb.getSelectedCameraObject():
                 return
 
         with self._lock:

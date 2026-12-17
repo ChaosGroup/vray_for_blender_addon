@@ -11,6 +11,7 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#include <shobjidl_core.h>
 #else
 #include <cstdlib>
 #endif
@@ -138,6 +139,28 @@ private:
 	std::vector<std::pair<String, std::optional<String>>> m_saved;
 };
 
+#ifdef _WIN32
+/// Returns the explicit AppUserModelID of the current (Blender) process in UTF-8, or an empty
+/// string if it has none. ZmqServer uses it to show its windows in Blender's taskbar group.
+std::string getProcessAppUserModelId() {
+	PWSTR appId = nullptr;
+	if (FAILED(::GetCurrentProcessExplicitAppUserModelID(&appId)) || !appId) {
+		return std::string();
+	}
+
+	std::string result;
+	const int wideLength = static_cast<int>(::wcslen(appId));
+	const int length = ::WideCharToMultiByte(CP_UTF8, 0, appId, wideLength, nullptr, 0, nullptr, nullptr);
+	if (length > 0) {
+		result.resize(length);
+		::WideCharToMultiByte(CP_UTF8, 0, appId, wideLength, result.data(), length, nullptr, nullptr);
+	}
+
+	::CoTaskMemFree(appId);
+	return result;
+}
+#endif
+
 } // namespace
 
 #ifdef _WIN32
@@ -245,6 +268,16 @@ void ZmqServer::stop() {
 	}
 
 	if (m_processRunner.joinable()) {
+#ifdef _WIN32
+		// The server's windows (VFB, Veras, Collaboration) are owned by Blender's window, so closing them sends
+		// messages to this thread. Handle those while waiting, or the server waits for this thread and this
+		// thread waits for the server until the graceful shutdown times out.
+		HANDLE runner = m_processRunner.native_handle();
+		while (MsgWaitForMultipleObjects(1, &runner, FALSE, INFINITE, QS_SENDMESSAGE) == WAIT_OBJECT_0 + 1) {
+			MSG msg;
+			PeekMessage(&msg, nullptr, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+		}
+#endif
 		m_processRunner.join();
 	}
 
@@ -477,13 +510,22 @@ bp::child ZmqServer::startServerProcess() {
 		"-license",        m_args.licenseType,
 		"-noHeartbeat",
 		m_args.headlessMode ? "-headlessMode" : "",
-		m_args.enableQtLogs ? "-enableQtLogging" : ""
+		m_args.enableQtLogs ? "-enableQtLogging" : "",
+		m_args.enableCosmosEnmesh ? "-enableCosmosEnmesh" : ""
 	});
 
 	if (!m_args.dumpLogFile.empty()) {
 		args.push_back("-dumpInfoLog");
 		args.push_back(m_args.dumpLogFile);
 	}
+
+#ifdef _WIN32
+	if (const std::string appId = getProcessAppUserModelId(); !appId.empty()) {
+		args.push_back("-blenderAppId");
+		args.push_back(appId);
+	}
+#endif
+
 	// Windows has no rpath and the server's shared libraries live in the AppSDK folder, one level
 	// below the exe. A process' working directory is searched ahead of PATH, so starting it there
 	// resolves them without touching our PATH. Unix has rpath and keeps the inherited directory.
@@ -509,7 +551,8 @@ bp::child ZmqServer::startServerProcess() {
 
 bool ZmqServer::obtainServerEndpointInfo(int zmqServerPID) {
 
-	if (m_args.port != EPHEMERAL_PORT_NUM) {
+	// In IPC mode the server ignores the port and publishes its PID, so always read it.
+	if (m_args.port != EPHEMERAL_PORT_NUM && !useIpcTransport()) {
 		m_zmqServerPort = m_args.port;
 		return true;
 	}
@@ -666,6 +709,9 @@ void ZmqServer::processControlOnImportAsset(const MsgControlOnImportAsset& messa
 			break;
 		case ImportedAssetType::ScatterPreset:
 			cosmosSettings.assetType = "ScatterPreset";
+			break;
+		case ImportedAssetType::Enmesh:
+			cosmosSettings.assetType = "Enmesh";
 			break;
 	}
 
@@ -865,9 +911,22 @@ void ZmqServer::handleMsg(const zmq::message_t& msg)
 				message.x, message.y, message.width, message.height, message.enabled);
 			break;
 		}
+		case MsgType::ControlOnVFBCameraSelected: {
+			const auto& message = deserializeMessage<MsgControlOnVFBCameraSelected>(stream);
+			invokePythonCallback("vfbCameraSelected",
+				getPythonCallback("vfbCameraSelected"),
+				message.itemId, message.sourceButton);
+			break;
+		}
 		case MsgType::ControlOnSwitchLicenseToCommunity:
 			invokePythonCallback("switchLicenseToCommunity", getPythonCallback("switchLicenseToCommunity"));
 			break;
+
+		case MsgType::ControlOnUserDialogResult: {
+			const auto& message = deserializeMessage<MsgControlOnUserDialogResult>(stream);
+			invokePythonCallback("userDialogResult", getPythonCallback("userDialogResult"), message.json);
+			break;
+		}
 
 		default:
 			break;

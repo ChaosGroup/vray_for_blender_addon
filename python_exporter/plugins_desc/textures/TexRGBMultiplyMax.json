@@ -1,6 +1,6 @@
 
 {
-    "Desciption" : "TexRGBMultiplyMax",
+    "Description" : "TexRGBMultiplyMax",
     "ID" : "TexRGBMultiplyMax",
     "Name" : "RGB Multiply Max",
     "Parameters" : 

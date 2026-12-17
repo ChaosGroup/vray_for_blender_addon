@@ -5,7 +5,6 @@
 import bpy
 
 from vray_blender import plugins
-from vray_blender.lib import plugin_utils
 from vray_blender.lib.draw_utils import UIPainter
 from vray_blender.lib.names import syncObjectUniqueName
 from vray_blender.nodes import utils as NodeUtils, links as NodeLinks

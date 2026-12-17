@@ -8,6 +8,7 @@ import bpy
 from vray_blender import features
 from vray_blender.features import Feature
 from vray_blender.ui import classes
+from vray_blender.lib import blender_utils
 from vray_blender.lib.draw_utils import UIPainter
 from vray_blender.plugins import getPluginModule
 
@@ -62,6 +63,32 @@ class VRAY_PT_VRayGaussians(classes.VRayDataPanel):
         propGroup = context.object.vray.GeomGaussians
         pluginModule = getPluginModule('GeomGaussians')
         UIPainter(context, pluginModule, propGroup).renderPluginUI(self.layout)
+
+
+class VRAY_PT_GaussianSplatCloud(classes.VRayDataPanel):
+    """ Object-data panel for Blender 5.3+ Gaussian splat point clouds.
+
+        Draws the V-Ray Gaussians settings of the object without the ones that only apply to a
+        splat file: the file itself, file sequence animation and velocity (GeomGaussians reads
+        neither from in-memory splats), and the viewport preview, which Blender draws itself.
+        Scale and Flip Axis are left out too, as Blender's viewport would not show their effect.
+    """
+    bl_label  = "V-Ray Gaussians"
+    bl_idname = "VRAY_PT_GaussianSplatCloud"
+    vray_icon = "VRAY_PLACEHOLDER"
+
+    _FILE_ONLY_WIDGETS = {'animation', 'viewport_preview'}
+    _HIDDEN_ATTRS      = {'file_selector', 'scale', 'flip_axis'}
+
+    @classmethod
+    def poll(cls, context):
+        return blender_utils.isGaussianSplatCloud(context.object) and classes.VRayDataPanel.poll(context)
+
+    def draw(self, context):
+        pluginModule = getPluginModule('GeomGaussians')
+        widgets = [dict(w, attrs=[a for a in w['attrs'] if a.get('name') not in self._HIDDEN_ATTRS])
+                   for w in pluginModule.Widget['widgets'] if w['name'] not in self._FILE_ONLY_WIDGETS]
+        UIPainter(context, pluginModule, context.object.vray.GeomGaussians).renderWidgets(self.layout, widgets)
 
 
 class VRAY_PT_VRayInfinitePlane(classes.VRayDataPanel):
@@ -136,6 +163,7 @@ def register():
     # V-Ray Gaussians is an in-development feature gated behind a flag.
     if features.isEnabled(Feature.GAUSSIAN_SPLATS):
         bpy.utils.register_class(VRAY_PT_VRayGaussians)
+        bpy.utils.register_class(VRAY_PT_GaussianSplatCloud)
 
     bpy.utils.register_class(VRAY_PT_VRayInfinitePlane)
     bpy.utils.register_class(VRAY_PT_VRayInfinitePlaneMaterial)
@@ -145,6 +173,7 @@ def register():
 
 def unregister():
     if features.isEnabled(Feature.GAUSSIAN_SPLATS):
+        bpy.utils.unregister_class(VRAY_PT_GaussianSplatCloud)
         bpy.utils.unregister_class(VRAY_PT_VRayGaussians)
 
     bpy.utils.unregister_class(VRAY_PT_VRayPerfectSphereMaterial)

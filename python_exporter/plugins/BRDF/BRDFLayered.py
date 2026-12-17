@@ -13,8 +13,8 @@ from vray_blender.lib.mixin import VRayOperatorBase
 from vray_blender.lib.names import Names
 from vray_blender.exporting import node_export as commonNodesExport
 from vray_blender.exporting.tools import getInputSocketByName, getFarNodeLink
-from vray_blender.nodes.sockets import addInput, addOutput, getHiddenInput, moveExtendSocketToBottom
-from vray_blender.nodes.utils import getVrayPropGroup
+from vray_blender.nodes.sockets import addInput, addOutput, getHiddenInput, moveExtendSocketToBottom, VRaySocketColor
+from vray_blender.nodes.utils import getVrayPropGroup, selectedObjectTagUpdate
 from vray_blender.nodes.links import scheduleFixMisdirectedLink
 from vray_blender.plugins import getPluginModule
 
@@ -22,6 +22,30 @@ plugin_utils.loadPluginOnModule(globals(), __name__)
 
 
 _MAX_LAYERED_BRDFS = 64 # maximum number of brdfs that could be added in BRDFLayered
+
+
+class VRaySocketBlendAmount(VRaySocketColor):
+    """ The 'Blend Amount N' color input. Create it with addBlendAmountInput(). """
+    bl_idname = 'VRaySocketBlendAmount'
+
+    value: bpy.props.FloatVectorProperty(
+        name = "Color",
+        description = "Color",
+        subtype = 'COLOR',
+        min = 0.0,
+        max = 1.0,
+        soft_min = 0.0,
+        soft_max = 1.0,
+        default = (0.5, 0.5, 0.5),
+        update = selectedObjectTagUpdate
+    )
+
+
+def addBlendAmountInput(node: bpy.types.Node, sockName: str):
+    sock = addInput(node, 'VRaySocketBlendAmount', sockName)
+    sock.vray_socket_base_type = 'VRaySocketColor'
+    return sock
+
 
 def addBRDFLayeredExtendSocket(node):
     sockExtend = addInput(node, 'VRaySocketExtend', "")
@@ -36,8 +60,8 @@ def nodeInit(node: bpy.types.Node):
     brdfSockName, weightSockName, opacitySockName = getLayerSocketNames(layerIndex)
 
     addInput(node,'VRaySocketBRDF',  brdfSockName)
-    addInput(node, 'VRaySocketColor', weightSockName).setValue((0.5, 0.5, 0.5))
-    addInput(node, 'VRaySocketWeight', opacitySockName, visible=False).setValue(1.0)
+    addBlendAmountInput(node, weightSockName)
+    addInput(node, 'VRaySocketWeight', opacitySockName, visible=False)
 
     addBRDFLayeredExtendSocket(node)
 
@@ -57,8 +81,8 @@ def addCoatLayer(node: bpy.types.Node) -> bpy.types.NodeSocket:
     newIndex = _getLayersCount(node) + 1
     brdfSockName, weightSockName, opacitySockName = getLayerSocketNames(newIndex)
     newBrdfSock = addInput(node, 'VRaySocketBRDF', brdfSockName)
-    addInput(node, 'VRaySocketColor', weightSockName).setValue((0.5, 0.5, 0.5))
-    addInput(node, 'VRaySocketWeight', opacitySockName, visible=False).setValue(1.0)
+    addBlendAmountInput(node, weightSockName)
+    addInput(node, 'VRaySocketWeight', opacitySockName, visible=False)
     moveExtendSocketToBottom(node)
     return newBrdfSock
 
@@ -211,6 +235,7 @@ def getLayerSocketNames(index: int):
 
 def getRegClasses():
     return (
+        VRaySocketBlendAmount,
         VRAY_OT_node_add_brdf_layered_sockets,
         VRAY_OT_node_del_brdf_layered_sockets,
     )

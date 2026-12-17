@@ -1,21 +1,33 @@
 {
     "Name": "V-Ray User Color",
     "Subtype": "UTILITY",
-    "Parameters": [
-        {
-            "attr": "mode",
-            "type": "ENUM",
-            "default": "0",
-            "items": [
-                [ "0", "User Attribute", "User Attribute" ],
-                [ "1", "Color Attribute", "Color Attribute" ]
-            ],
-            "options": {
-                "derived": true
+    "Widget": {
+        "widgets": [
+            {
+                "attrs": [
+                    {
+                        "name": "user_attribute"
+                    },
+                    {
+                        "name": "default_color"
+                    }
+                ],
+                "layout": "COLUMN"
             }
-        }
-    ],
+        ]
+    },
     "Node": {
+        "widgets": [
+            {
+                "layout": "COLUMN",
+                "attrs": [
+                    {
+                        "label": "attribute",
+                        "name": "user_attribute"
+                    }
+                ]
+            }
+        ],
         "internal_links": {
             "*": ["*"]
         }

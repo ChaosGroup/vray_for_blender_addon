@@ -8,7 +8,7 @@ import os
 import sys
 import time
 
-from vray_blender import debug
+from vray_blender import debug, features
 from vray_blender.lib import blender_utils, sys_utils
 from vray_blender.bin import VRayBlenderLib as vray
 from vray_blender.utils.update_checker import onUpdateSettingsChanged, checkForUpdates
@@ -167,6 +167,9 @@ class ZMQProcess:
             VfbEventHandler.onVfbRenderRegionChanged(x, y, w, h, enabled)
         vray.setVfbRenderRegionChangedCallback(self._vfbRenderRegionChanged)
 
+        self._vfbCameraSelected = lambda itemId, sourceButton: VfbEventHandler.onVfbCameraSelected(itemId, sourceButton)
+        vray.setVfbCameraSelectedCallback(self._vfbCameraSelected)
+
         self._updateComputeDevices = lambda deviceType, deviceNames, defaultDeviceStates: _updateComputeDevicesCallback(deviceType, deviceNames, defaultDeviceStates)
         vray.setUpdateComputeDevicesCallback(self._updateComputeDevices)
 
@@ -178,6 +181,9 @@ class ZMQProcess:
 
         self._switchLicenseToCommunity = _onSwitchLicenseToCommunity
         vray.setSwitchLicenseToCommunityCallback(self._switchLicenseToCommunity)
+
+        self._userDialogResult = lambda resultJson: VfbEventHandler.onUserDialogResult(resultJson)
+        vray.setUserDialogResultCallback(self._userDialogResult)
 
         # V-Ray readiness notifications
         self._vrayStatusChanged = lambda ready: onVRayStatusChanged(ready)
@@ -261,6 +267,7 @@ class ZMQProcess:
         args.pluginVersion       = "".join(bl_info['version'])
         args.blenderVersion      = f'{bpy.app.version[0]}.{bpy.app.version[1]},{bpy.app.version[2]}'
         args.licenseType         = "community" if vray.isCommunityEdition() else "commercial"
+        args.enableCosmosEnmesh  = features.isEnabled(features.Feature.ENMESH)
 
         debug.printInfo("Starting ZmqServer process ...")
 

@@ -6,6 +6,7 @@ import bpy
 
 from vray_blender.lib import lib_utils
 from vray_blender.lib import draw_utils
+from vray_blender.lib.engine_utils import VRAY_RENDER_ENGINE, pollEngine
 from vray_blender     import plugins, debug
 from vray_blender.ui  import icons
 from vray_blender.nodes.utils import getVrayPropGroup
@@ -20,22 +21,15 @@ from vray_blender.lib.mixin import VRayOperatorBase
 ##     ## ##       ##        ##  ##   ### ##       ##    ##
 ########  ######## ##       #### ##    ## ########  ######
 
-VRayEngines = {
-    'VRAY_RENDER',
-    'VRAY_RENDER_PREVIEW',
-    'VRAY_RENDER_RT',
-    'VRAY_RENDERER'
-}
-
 # Lists of panels available for each 'tab' in the main Render panel. The actual visibility of the panels
 # is determined by the return value of the corresponding class' poll() method
 RenderPanelGroups = {
     # Render
     # Sampler
     '0' : (
-        'VRAY_PT_GpuTextureOptions',
         'VRAY_PT_ImageSampler',
-        'VRAY_PT_BucketSize'
+        'VRAY_PT_BucketSize',
+        'VRAY_PT_GpuTextureOptions',
     ),
     # GI
     '1' : (
@@ -86,10 +80,6 @@ def pollBase(cls, context):
     return poll_engine and poll_custom and poll_group
 
 
-def pollEngine(context):
-    return context.scene.render.engine in VRayEngines
-
-
 # Stock Blender panels whose poll() we have wrapped, mapped to their original poll function.
 _hiddenStockPanels = {}
 
@@ -126,11 +116,6 @@ def restoreStockPanels(panels=None):
         if (originalPoll := _hiddenStockPanels.pop(panel, None)) is not None:
             panel.poll = classmethod(originalPoll)
 
-
-def pollTreeType(cls, context):
-    is_vray      = pollEngine(context)
-    is_vray_tree = context.space_data.tree_type.startswith('VRayNodeTree')
-    return is_vray and is_vray_tree
 
 def disableLayoutInEditMode(layout, context):
     """ Disable the layout if selected object is in Edit Mode and show a message if it is disabled. """
@@ -253,7 +238,7 @@ def drawListWidget(layout, propGroupPath, listType, defItemName, itemAddOp='DEFA
 ########  ##     ##  ######  ########     ######  ######## ##     ##  ######   ######  ########  ######
 
 class VRayPanel(bpy.types.Panel):
-    COMPAT_ENGINES = VRayEngines
+    COMPAT_ENGINES = {VRAY_RENDER_ENGINE}
     bl_icon = "NONE"
     vray_icon = "" # Key into vray_blender.ui.icons for the panel header icon.
 
@@ -354,7 +339,8 @@ class VRayMaterialPanel(VRayPanel):
 
     @classmethod
     def poll(cls, context):
-        return context.material and pollBase(cls, context)
+        from vray_blender.lib.blender_utils import isGaussianSplatCloud
+        return context.material and (not isGaussianSplatCloud(context.object)) and pollBase(cls, context)
 
 
 class VRayObjectPanel(VRayPanel):
@@ -579,7 +565,6 @@ class VRAY_UL_DR(bpy.types.UIList):
 
 class VRAY_UL_MaterialSlots(bpy.types.UIList):
     def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index):
-        ob   = data
         slot = item
         ma   = slot.material
 

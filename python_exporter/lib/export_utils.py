@@ -15,10 +15,10 @@ from vray_blender.exporting import node_export as commonNodesExport
 from vray_blender.lib import attribute_utils, blender_utils, plugin_utils, attribute_types, path_utils
 from vray_blender.lib.defs import ExporterContext, ExporterType, PluginDesc, AttrPlugin, NodeContext
 from vray_blender.lib.names import Names
-from vray_blender.nodes.utils import getNonExportablePluginProperties, getNodeByType, getObjectsFromSelector
-from vray_blender.plugins import getPluginModule, DEFAULTS_OVERRIDES
-from vray_blender.exporting.plugin_tracker import getObjTrackId
-from vray_blender.exporting.tools import getLinkedFromSocket, getNodeLinkToNode
+from vray_blender.lib.blender_utils import getObjTrackId
+from vray_blender.nodes.tools import getNodeByType, getObjectsFromSelector
+from vray_blender.lib.plugin_utils import getNonExportablePluginProperties, getPluginModule, DEFAULTS_OVERRIDES
+from vray_blender.exporting.tools import getLinkedFromSocket, getNodeLinkToNode, holdoutGet
 from dataclasses import dataclass
 
 # GeomScatter: exported with vrayPropGroup=None; writing descriptor defaults for its unset
@@ -515,11 +515,11 @@ def exportObjProperties(obj: bpy.types.Object, exporterCtx: ExporterContext, ren
     # intentionally ignored - that panel is hidden in V-Ray.
     # NOTE: 'obj' is evaluated, so it must be paired with view_layer_eval, not view_layer,
     # or the Base lookup inside holdout_get()/indirect_only_get() silently returns False.
-    viewLayerEval = exporterCtx.dg.view_layer_eval
-    if obj.holdout_get(view_layer=viewLayerEval):
+    isHoldout, isIndirectOnly = holdoutGet(exporterCtx, obj, exporterCtx.dg.view_layer_eval)
+    if isHoldout:
         objPropsPlDesc.setAttribute("matte_surface", True)
         objPropsPlDesc.setAttribute("alpha_contribution", -1.0)
-    elif obj.indirect_only_get(view_layer=viewLayerEval):
+    elif isIndirectOnly:
         objPropsPlDesc.setAttribute("camera_visibility", False)
 
     # V-Ray node connections have the highest priority and override everything above.

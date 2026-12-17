@@ -17,6 +17,7 @@ from vray_blender.ui.lister.core import (
 _GROUP_LABELS = {
     'LightRectangle':  "Rectangle Lights",
     'LightSphere':     "Sphere Lights",
+    'LightCylinder':   "Cylinder Lights",
     'LightDome':       "Dome Lights",
     'LightMesh':       "Mesh Lights",
     'LightIES':        "IES Lights",
@@ -29,7 +30,7 @@ _GROUP_LABELS = {
 }
 
 _GROUP_ORDER = [
-    'LightRectangle', 'LightSphere', 'LightDome', 'LightMesh', 'LightIES',
+    'LightRectangle', 'LightSphere', 'LightCylinder', 'LightDome', 'LightMesh', 'LightIES',
     'SunLight', 'LightSpot', 'LightOmni', 'MayaLightDirect', 'LightAmbient',
     'LightLuminaire',
 ]
@@ -136,6 +137,14 @@ def _intensityValue(obj, propGroup):
     """ Sort key for the merged Intensity column: the dispatched attr's value per light type. """
     attr = _intensityAttr(obj.data)
     return getattr(propGroup, attr, None) if propGroup is not None else None
+
+
+def _makeNightSkyCell(attr):
+    """ A night sky cell, inactive unless the sky model is PRG Clear Sky. """
+    def draw(row, obj, propGroup):
+        row.active = propGroup.sky_model == '5'
+        row.prop(propGroup, attr, text="")
+    return draw
 
 
 # Shared column descriptors.
@@ -246,6 +255,16 @@ class LightsCategory(ListerCategory):
                 ColumnSpec('turbidity', "Turbidity", attr='turbidity', width=1.4, defaultHidden=True),
                 ColumnSpec('ozone', "Ozone", attr='ozone', width=1.2, defaultHidden=True),
                 ColumnSpec('sky_model', "Sky Model", attr='sky_model', width=1.8, defaultHidden=True),
+                ColumnSpec('moon_on', "Moon", attr='moon_on', draw=_makeNightSkyCell('moon_on'), width=0.7),
+                ColumnSpec('stars_on', "Stars", attr='stars_on', draw=_makeNightSkyCell('stars_on'), width=0.7),
+                ColumnSpec('moon_direct_intensity_multiplier', "Moon Bright", attr='moon_direct_intensity_multiplier',
+                           draw=_makeNightSkyCell('moon_direct_intensity_multiplier'), width=1.4, defaultHidden=True),
+                ColumnSpec('stars_direct_intensity_multiplier', "Stars Bright", attr='stars_direct_intensity_multiplier',
+                           draw=_makeNightSkyCell('stars_direct_intensity_multiplier'), width=1.4, defaultHidden=True),
+                ColumnSpec('stars_milkyway_multiplier', "Milky Way", attr='stars_milkyway_multiplier',
+                           draw=_makeNightSkyCell('stars_milkyway_multiplier'), width=1.4, defaultHidden=True),
+                ColumnSpec('night_blueness', "Night Blue", attr='night_blueness',
+                           draw=_makeNightSkyCell('night_blueness'), width=1.4, defaultHidden=True),
                 ColumnSpec('filter_color', "Filter", attr='filter_color', width=1.4, defaultHidden=True),
             ]
         elif key == 'LightIES':

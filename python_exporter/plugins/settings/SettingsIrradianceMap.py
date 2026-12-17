@@ -20,8 +20,9 @@ def exportCustom(ctx: ExporterContext, pluginDesc):
         pluginDesc.setAttribute('max_rate', propGroup.min_rate)
 
     if getattr(propGroup, 'auto_save'):
+        # The directory is created here, so it needs the absolute path even when the scene is
+        # exported with relative paths.
         autosaveFile = getattr(propGroup, "auto_save_file")
-        autosaveFile = path_utils.formatResourcePath(autosaveFile, allowRelative = ctx.allowRelativePaths)
-        path_utils.createDirectoryFromFilepath(autosaveFile)
+        path_utils.createDirectoryFromFilepath(path_utils.formatResourcePath(autosaveFile, allowRelative=False))
 
     return export_utils.exportPluginCommon(ctx, pluginDesc)
